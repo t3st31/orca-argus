@@ -53,6 +53,7 @@ import type {
   EstadoGeral,
   FrentePublica,
   MissaoPublica,
+  PiRemotoPublico,
   PresetPublico,
   ProvedorPublico
 } from './protocol'
@@ -181,6 +182,7 @@ export function setup(ctx: PanelContext): void {
     plugin.on('missao.lista', ({ missoes: lista }) => set(missoes, lista)),
     plugin.on('contas.mudou', ({ estado }) => set(contas, estado)),
     plugin.on('provedores.mudou', ({ provedores: lista }) => set(provedores, lista)),
+    plugin.on('piRemoto.mudou', ({ hosts }) => set(piServidores, hosts)),
     plugin.on('missao.parcial', ({ missaoId, partes }) => {
       if (read(aberta) === missaoId) update(parciais, (p) => ({ ...p, ...partes }))
     })
@@ -193,6 +195,8 @@ export function setup(ctx: PanelContext): void {
   void carregarProvedores().catch((e) => set(erro, String(e?.message ?? e)))
   void carregarContexto().catch(() => undefined)
   void carregarContas().catch(() => undefined)
+  // Os servidores SSH que o Orca tem conectados são olhados já (o Pi e os provedores de lá).
+  void carregarPiServidores(true).catch(() => undefined)
 }
 
 let buscandoDetalhe = false
@@ -1274,6 +1278,276 @@ function ListaDoOrca() {
   )
 }
 
+// ---------- o Pi nos servidores SSH ----------
+
+/** Os servidores SSH do Orca e o Pi em cada um (o worker manda as mudanças por piRemoto.mudou). */
+const piServidores = atom<PiRemotoPublico[]>([])
+/** A senha digitada para o ARGUS entrar num servidor: só no painel, até o clique (nunca guardada). */
+const senhaServidor = atom<Record<string, string>>({})
+/** Fim da instalação já visto ("Entendi"), por servidor. */
+const piServidorVisto = atom<Record<string, number>>({})
+
+async function carregarPiServidores(verificar: boolean): Promise<void> {
+  set(piServidores, await pedir('piRemoto.listar', { verificar }, { timeoutMs: 30_000 }))
+}
+
+const trocarServidor = (s: PiRemotoPublico): void => update(piServidores, (lista) => lista.map((x) => (x.hostId === s.hostId ? s : x)))
+
+const verificarServidor = (hostId: string): void =>
+  void acao(`prVer:${hostId}`, async () => trocarServidor(await pedir('piRemoto.verificar', { hostId }, { timeoutMs: 30_000 })))
+
+const instalarNoServidor = (hostId: string): void =>
+  void acao(`prInst:${hostId}`, async () => trocarServidor(await pedir('piRemoto.instalar', { hostId }, { timeoutMs: 30_000 })))
+
+function entrarNoServidor(hostId: string): void {
+  const senha = read(senhaServidor)[hostId] ?? ''
+  void acao(`prEntrar:${hostId}`, async () => {
+    try {
+      // O mesmo "senha uma vez só" da aba Hosts: a chave do ARGUS vai para o servidor; a senha, não fica.
+      const r = await pedir('hosts.semSenha', { id: hostId, senha }, { timeoutMs: 120_000 })
+      if (!r.ok) throw new Error(r.erro || t('pr.entrarFalhou'))
+    } finally {
+      update(senhaServidor, (x) => ({ ...x, [hostId]: '' }))
+    }
+    await carregarPiServidores(false)
+  })
+}
+
+function EntrarNoServidor({ s }: { s: PiRemotoPublico }) {
+  const rodando = estaOcupado(`prEntrar:${s.hostId}`)
+  const senha = read(senhaServidor)[s.hostId] ?? ''
+  return (
+    <Callout tone="warning" icon="warning" title={t('pr.semAcessoTitulo')}>
+      <Stack gap="xs">
+        <Text size="sm">{t('pr.semAcessoTexto')}</Text>
+        <Input
+          label={t('pr.senha')}
+          type="password"
+          value={senha}
+          disabled={rodando}
+          onChange={(v) => update(senhaServidor, (x) => ({ ...x, [s.hostId]: v }))}
+          onSubmit={() => senha && entrarNoServidor(s.hostId)}
+        />
+        <Row gap="sm" align="center">
+          <Button size="sm" variant="solid" tone="accent" icon="check" disabled={rodando || !senha} onPress={() => entrarNoServidor(s.hostId)}>
+            {rodando ? t('pr.entrando') : t('pr.entrar')}
+          </Button>
+          {rodando && <Spinner label={t('pr.entrando')} labelHidden />}
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+function InstalandoNoServidor({ s, inst }: { s: PiRemotoPublico; inst: InstalacaoPiPublica }) {
+  const etapa = t(`pi.etapa.${inst.etapa ?? 'baixar'}` as 'pi.etapa.baixar')
+  return (
+    <Callout tone="accent" icon="download" title={t('pr.instalandoTitulo')}>
+      <Stack gap="xs">
+        <Row gap="sm">
+          <Spinner label={etapa} labelHidden />
+          <Text size="sm">{etapa}</Text>
+        </Row>
+        {inst.linhas.length > 0 && <Code block>{inst.linhas.slice(-6).join('\n')}</Code>}
+        <Row>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon="stop"
+            disabled={estaOcupado(`prCancelar:${s.hostId}`)}
+            onPress={() => void acao(`prCancelar:${s.hostId}`, async () => trocarServidor(await pedir('piRemoto.cancelar', { hostId: s.hostId }, { timeoutMs: 30_000 })))}
+          >
+            {t('geral.cancelar')}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+function SemPiNoServidor({ s }: { s: PiRemotoPublico }) {
+  const inst = s.instalacao
+  const falhou = inst && inst.ok === false && inst.falha !== 'cancelado'
+  const falha = inst?.falha === 'fora-do-path' ? 'foraDoPath' : (inst?.falha ?? 'saida')
+  return (
+    <Callout tone={falhou ? 'danger' : 'warning'} icon={falhou ? 'error' : 'warning'} title={falhou ? t('pr.falhaTitulo') : t('pr.semPiTitulo')}>
+      <Stack gap="xs">
+        <Text size="sm">{!falhou ? t('pr.semPiTexto') : falha === 'foraDoPath' ? t('pr.foraDoPath') : t(`pi.falha.${falha}` as 'pi.falha.saida')}</Text>
+        {falhou && inst?.detalhe && (inst.falha === 'saida' || inst.falha === 'baixar') && <Code block>{inst.detalhe}</Code>}
+        {falhou && inst && <SaidaDoInstalador linhas={inst.linhas} />}
+        {inst?.falha === 'cancelado' && (
+          <Text size="xs" muted>
+            {t('pi.falha.cancelado')}
+          </Text>
+        )}
+        <Row gap="sm">
+          <Button size="sm" variant="solid" icon="download" disabled={estaOcupado(`prInst:${s.hostId}`)} onPress={() => instalarNoServidor(s.hostId)}>
+            {falhou ? t('pi.tentarDeNovo') : t('pr.instalar')}
+          </Button>
+          <Button size="sm" variant="ghost" icon="refresh" disabled={s.verificando} onPress={() => verificarServidor(s.hostId)}>
+            {t('pi.verificar')}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+function PiProntoNoServidor({ s }: { s: PiRemotoPublico }) {
+  const inst = s.instalacao
+  const novo = inst?.ok && read(piServidorVisto)[s.hostId] !== inst.fim
+  const levando = estaOcupado(`prLevar:${s.hostId}`)
+  const detalhes = [
+    ...(s.pi?.caminho ? [{ label: 'Pi', value: s.pi.caminho }] : []),
+    ...(s.sincronizado ? [{ label: t('pr.arquivo'), value: s.sincronizado.arquivo }] : []),
+    ...(s.link ? [{ label: t('pr.link'), value: s.link }] : [])
+  ]
+  return (
+    <Stack gap="xs">
+      {novo && inst && (
+        <Callout tone="success" icon="check" title={t('pr.instaladoTitulo', { versao: inst.versao ?? '' })}>
+          <Stack gap="xs">
+            <Text size="sm">{inst.orcaVe ? t('pi.instaladoOrcaVe') : t('pr.instaladoAbrir')}</Text>
+            <Row>
+              <Button size="sm" variant="ghost" onPress={() => update(piServidorVisto, (x) => ({ ...x, [s.hostId]: inst.fim ?? 0 }))}>
+                {t('pi.entendi')}
+              </Button>
+            </Row>
+          </Stack>
+        </Callout>
+      )}
+      <Switch
+        label={t('pr.levar')}
+        checked={s.levar}
+        disabled={levando}
+        onChange={(v) => void acao(`prLevar:${s.hostId}`, async () => trocarServidor(await pedir('piRemoto.levar', { hostId: s.hostId, levar: v }, { timeoutMs: 120_000 })))}
+      />
+      <Text size="xs" muted>
+        {t('pr.levarDescricao')}
+      </Text>
+      {s.levar ? (
+        <Stack gap="xs">
+          {s.tunel?.ativo ? (
+            <Text size="sm" tone="success">
+              {t('pr.tunelOk', { porta: s.tunel.porta ?? '' })}
+            </Text>
+          ) : s.tunel?.erro ? (
+            <Text size="sm" tone="danger">
+              {t('pr.tunelErro', { erro: s.tunel.erro })}
+            </Text>
+          ) : (
+            <Text size="sm" muted>
+              {s.acesso === 'conectado' ? t('pr.tunelAbrindo') : t('pr.tunelEsperando')}
+            </Text>
+          )}
+          {s.sincronizado && <Text size="sm">{t('pr.sincronizado', { provedores: s.sincronizado.provedores, modelos: s.sincronizado.modelos })}</Text>}
+          {s.erroSincronizar && (
+            <Text size="sm" tone="danger">
+              {t('pr.erroSincronizar', { erro: s.erroSincronizar.slice(0, 400) })}
+            </Text>
+          )}
+        </Stack>
+      ) : (
+        <Text size="sm" muted>
+          {t('pr.desligado')}
+        </Text>
+      )}
+      {s.orcaVe === true ? (
+        <Text size="sm" tone="success">
+          {t('pr.orcaVe')}
+        </Text>
+      ) : s.semServidorOrca ? (
+        <Text size="sm" muted>
+          {t('pr.semServidorOrca')}
+        </Text>
+      ) : s.orcaVe === false ? (
+        <Text size="sm" tone="warning">
+          {t('pr.orcaNaoVe')}
+        </Text>
+      ) : null}
+      <Text size="xs" muted>
+        {t('pr.pcLigado')}
+      </Text>
+      {detalhes.length > 0 && (
+        <Collapsible title={t('pr.detalhes')}>
+          <KeyValue items={detalhes} />
+        </Collapsible>
+      )}
+      <Row>
+        <Button size="sm" variant="ghost" icon="refresh" disabled={s.verificando} onPress={() => verificarServidor(s.hostId)}>
+          {t('pi.verificar')}
+        </Button>
+      </Row>
+    </Stack>
+  )
+}
+
+function ServidorPi({ s }: { s: PiRemotoPublico }) {
+  const inst = s.instalacao
+  let corpo
+  if (s.semShell)
+    corpo = (
+      <Text size="sm" muted>
+        {t('pr.semShell')}
+      </Text>
+    )
+  else if (inst?.rodando) corpo = <InstalandoNoServidor s={s} inst={inst} />
+  else if (s.acesso === 'sem-acesso') corpo = <EntrarNoServidor s={s} />
+  else if (s.verificando && s.pi === undefined)
+    corpo = (
+      <Row gap="sm">
+        <Spinner label={t('pr.verificando')} labelHidden />
+        <Text size="sm">{t('pr.verificando')}</Text>
+      </Row>
+    )
+  else if (s.pi === null) corpo = <SemPiNoServidor s={s} />
+  else if (s.pi) corpo = <PiProntoNoServidor s={s} />
+  else
+    corpo = (
+      <Stack gap="xs">
+        <Text size="sm" muted>
+          {s.erro ? t('pr.erroVerificar', { erro: s.erro.slice(0, 400) }) : s.orcaConectado === false ? t('pr.orcaDesconectado') : t('pr.naoVerificado')}
+        </Text>
+        <Row>
+          <Button size="sm" variant="outline" icon="refresh" disabled={s.verificando || estaOcupado(`prVer:${s.hostId}`)} onPress={() => verificarServidor(s.hostId)}>
+            {t('pi.verificar')}
+          </Button>
+        </Row>
+      </Stack>
+    )
+  return (
+    <Card title={s.nome}>
+      <Stack gap="sm">
+        <Row gap="xs" wrap>
+          {s.pi ? <Badge tone="success">{s.pi.versao ? t('pr.badgePi', { versao: s.pi.versao }) : 'Pi'}</Badge> : s.pi === null ? <Badge tone="warning">{t('pr.badgeSemPi')}</Badge> : null}
+          {s.acesso === 'sem-acesso' && <Badge tone="warning">{t('pr.badgeSemAcesso')}</Badge>}
+          {s.pi && s.levar && s.tunel?.ativo && <Badge tone="accent">{t('pr.badgeLigado')}</Badge>}
+          {s.orcaVe === true && <Badge tone="success">{t('pr.badgeNoSeletor')}</Badge>}
+          {s.verificando && s.pi !== undefined && <Spinner label={t('pr.verificando')} labelHidden />}
+        </Row>
+        {corpo}
+      </Stack>
+    </Card>
+  )
+}
+
+function PiNosServidores() {
+  const lista = read(piServidores)
+  return (
+    <Stack gap="sm">
+      <Heading level={3}>{t('pr.titulo')}</Heading>
+      <Text size="sm" muted>
+        {t('pr.descricao')}
+      </Text>
+      {lista.length === 0 ? (
+        <EmptyState icon="globe" title={t('pr.nenhum')} description={t('pr.nenhumTexto')} />
+      ) : (
+        lista.map((s) => <ServidorPi key={s.hostId} s={s} />)
+      )}
+    </Stack>
+  )
+}
+
 function AbaProvedores() {
   const lista = read(provedores)
   return (
@@ -1282,6 +1556,7 @@ function AbaProvedores() {
         {t('prov.explica')}
       </Text>
       <ListaDoOrca />
+      <PiNosServidores />
       {lista.length === 0 ? (
         <EmptyState icon="plug" title={t('prov.nenhum')} description={t('prov.nenhumTexto')} />
       ) : (

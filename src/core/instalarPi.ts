@@ -126,7 +126,7 @@ export function prepararInstalador(
   return { script: [...linhas.slice(0, -1), ...fim].join('\n') }
 }
 
-async function baixarTexto(url: string): Promise<string> {
+export async function baixarTexto(url: string): Promise<string> {
   const resposta = await fetch(url, { signal: AbortSignal.timeout(60_000), headers: { accept: 'text/plain, */*' } })
   if (!resposta.ok) throw new Error(`${url}: HTTP ${resposta.status}`)
   const texto = await resposta.text()

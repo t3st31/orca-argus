@@ -21,9 +21,10 @@ import { modelosAtivos, RegistroProvedores, PRESETS } from './core/provedores'
 import { listarModelosComDetalhes, testarProvedor } from './core/chat'
 import { caminhoDoIcone, marcaDoProvedor } from './icones'
 import { pastaDoPi, PREFIXO_PI, provedoresParaPi, sincronizarPi, type EstadoPi } from './core/pi'
+import { PiNosServidores } from './core/piServidores'
 import { instalarPi, type ResultadoInstalarPi } from './core/instalarPi'
 import { agenteDeConta, limiteNoTerminal, TrocaDeContas, type AgenteConta } from './core/contas'
-import { rodarOrca } from './core/orcaCli'
+import { listarAmbientesOrca, rodarOrca, type AmbienteOrca } from './core/orcaCli'
 import { Orquestrador, type Missao } from './core/orquestrador'
 import { CONTINUAR_SESSAO, PAPEIS } from './core/prompts'
 import { RegistroHosts, type HostInfo } from './core/ssh/hosts'
@@ -31,7 +32,7 @@ import { aspasRemotas, ehErroDeAutenticacao } from './core/ssh/conexoes'
 import { copiar, executar, lerArquivo, listar } from './core/ssh/arquivos'
 import { erroDoServidor, ServidorMcp } from './core/mcp'
 import { criarFerramentas, INSTRUCOES_MCP, Trabalhos } from './core/ferramentas'
-import { PonteAnthropic, tokenDerivado } from './core/ponteAnthropic'
+import { PonteAnthropic, tokenDerivado, tokenDoServidor } from './core/ponteAnthropic'
 import { envDoClaudeCode, type ConfigClaudeCode } from './core/lancamento'
 import { agentesInstalados, enviarAoAgente, estadoDoAgente, lerTerminal, type AgenteInstalado, type PonteOrca } from './core/orcaAgentes'
 import { cortar, ehObjeto, formatarBytes, textoDoErro } from './core/util'
@@ -63,6 +64,7 @@ type Instancia = {
   mcp: ServidorMcp
   ponte: PonteAnthropic
   hosts: RegistroHosts
+  piServidores?: PiNosServidores
   trabalhos: Trabalhos
   timers: ReturnType<typeof setInterval>[]
   /** Cancela a instalação do Pi que estiver rodando. */
@@ -338,7 +340,18 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     tokenPonte = randomBytes(24).toString('hex')
     await orca.secrets.set('ponte.token', tokenPonte).catch((erro) => log(`token da ponte: ${textoDoErro(erro)}`))
   }
-  const ponte = new PonteAnthropic({ porta: PORTA_PONTE, token: () => tokenPonte, provedores, log })
+  // O Pi dos servidores SSH chega à ponte pelos túneis (piServidores, criado logo abaixo).
+  let piServidores: PiNosServidores | null = null
+  const ponte = new PonteAnthropic({
+    porta: PORTA_PONTE,
+    token: () => tokenPonte,
+    provedores,
+    log,
+    tuneis: () => ({
+      portas: piServidores?.portasAtivas() ?? [],
+      tokens: (provedorId) => (piServidores?.servidoresComTunel() ?? []).map((hostId) => tokenDoServidor(tokenPonte, hostId, provedorId))
+    })
+  })
 
   instancia = { mcp, ponte, hosts, trabalhos, timers: [] }
 
@@ -381,6 +394,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const postarProvedores = limitador(400, () => painel.post('provedores.mudou', { provedores: provedores.listar().map(provedorPublico) }))
   provedores.aoMudar = () => {
     agendarPi()
+    servidoresPi.provedoresMudaram()
     postarProvedores()
   }
   const estadoPiPublico = (): EstadoPiPublico => ({
@@ -388,6 +402,35 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     instalado: piInstalado,
     ...(instalacaoPi ? { instalacao: { ...instalacaoPi, linhas: [...instalacaoPi.linhas] } } : {})
   })
+
+  // ---------- o Pi nos servidores SSH (um workspace SSH roda os agentes no servidor) ----------
+
+  /** O servidor Orca (orcad) que o Orca pôs num host SSH: é por ele que o Orca acha os agentes de lá. */
+  let ambientesCache: { em: number; lista: AmbienteOrca[] } | null = null
+  const ambienteDoHost = async (h: HostInfo): Promise<string | null> => {
+    if (!h.orcaId) return null
+    if (!ambientesCache || Date.now() - ambientesCache.em > 60_000) ambientesCache = { em: Date.now(), lista: await listarAmbientesOrca(configGeral.cliOrca) }
+    return ambientesCache.lista.find((a) => a.sshTargetId === h.orcaId)?.id ?? null
+  }
+  piServidores = new PiNosServidores({
+    hosts,
+    armazenamento,
+    log,
+    desejados: (hostId, endereco) => provedoresParaPi(provedores.listar(), { ponte: endereco, token: (id) => tokenDoServidor(tokenPonte, hostId, id) }),
+    minha: (hostId) => (chave, entrada) => ehObjeto(entrada) && entrada.apiKey === tokenDoServidor(tokenPonte, hostId, chave.slice(PREFIXO_PI.length)),
+    agentesDoOrca: async (h) => {
+      const ambiente = await ambienteDoHost(h)
+      if (!ambiente) return null
+      return (await agentesInstalados(configGeral.cliOrca, ambiente)).map((a) => a.id)
+    },
+    portaPonte: () => ponte.estado.porta,
+    aoInstalar: (h, versao, orcaVe) => avisar(t('pr.notificacaoTitulo', { versao, host: h.nome }), orcaVe ? t('pr.notificacaoPronto') : t('pr.notificacaoAbrir'))
+  })
+  const servidoresPi = piServidores
+  if (instancia) instancia.piServidores = servidoresPi
+  const postarPiServidores = limitador(400, () => painel.post('piRemoto.mudou', { hosts: servidoresPi.listar() }))
+  servidoresPi.on('mudou', postarPiServidores)
+  hosts.on('mudou', postarPiServidores)
 
   // ---------- eventos para os painéis ----------
 
@@ -735,6 +778,30 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return estadoPiPublico()
   })
 
+  // O Pi nos servidores SSH: o trabalho roda em segundo plano e o painel acompanha por piRemoto.mudou.
+  painel.handle('piRemoto.listar', ({ verificar }) => {
+    if (verificar) void servidoresPi.verificarConectados()
+    return servidoresPi.listar()
+  })
+  painel.handle('piRemoto.verificar', ({ hostId }) => {
+    const atual = servidoresPi.obter(hostId)
+    void servidoresPi.verificar(hostId, true).catch((erro) => log(`Pi ${atual.nome}: ${textoDoErro(erro)}`))
+    return servidoresPi.obter(hostId)
+  })
+  painel.handle('piRemoto.instalar', ({ hostId }) => {
+    servidoresPi.instalar(hostId)
+    return servidoresPi.obter(hostId)
+  })
+  painel.handle('piRemoto.cancelar', ({ hostId }) => {
+    servidoresPi.cancelar(hostId)
+    return servidoresPi.obter(hostId)
+  })
+  painel.handle('piRemoto.levar', async ({ hostId, levar }) => {
+    exigir(typeof levar === 'boolean', 'levar')
+    await servidoresPi.definirLevar(hostId, levar)
+    return servidoresPi.obter(hostId)
+  })
+
   painel.handle('provedores.remover', async ({ id }) => {
     await provedores.remover(id)
     if (claudeCode?.provedorId === id) {
@@ -845,7 +912,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
   painel.handle('hosts.conectar', async ({ id, senha }) => {
     try {
-      return hostPublico(await hosts.conectar(id, senha ? { senha } : undefined))
+      const h = hostPublico(await hosts.conectar(id, senha ? { senha } : undefined))
+      if (h.origem === 'orca') void servidoresPi.verificar(id, false).catch(() => undefined)
+      return h
     } catch (erro) {
       // O texto do ssh2 ("All configured authentication methods failed") não diz o que fazer.
       if (ehErroDeAutenticacao(erro)) throw new Error(senha ? t('hosts.senhaRecusada') : t('hosts.semAcessoChave'))
@@ -888,6 +957,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       aoPasso: (passo) => painel.post('semSenha.passo', { id, passo })
     })
     postarHosts()
+    if (r.ok) void servidoresPi.verificar(id, true).catch(() => undefined)
     return r
   })
   painel.handle('hosts.ligar', async ({ origem, destino }) => hosts.ligarHosts(origem, destino))
@@ -952,6 +1022,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     await mcp.iniciar()
     await ponte.iniciar()
     await hosts.iniciar().catch((erro) => log(`hosts: ${textoDoErro(erro)}`))
+    await servidoresPi.carregar().catch((erro) => log(`Pi (servidores): ${textoDoErro(erro)}`))
     postarHosts()
   } finally {
     marcarPronto()
@@ -988,6 +1059,7 @@ export async function deactivate(): Promise<void> {
   for (const timer of i.timers) clearInterval(timer)
   i.pararInstalacao?.()
   i.trabalhos.cancelarTodos()
+  await i.piServidores?.parar().catch(() => undefined)
   i.hosts.fecharTudo()
   await Promise.all([i.mcp.parar(), i.ponte.parar()])
 }

@@ -13,8 +13,10 @@ export type EstadoAgente = 'working' | 'blocked' | 'waiting' | 'done'
 
 export type AgenteInstalado = { id: string; nome: string; padrao: boolean }
 
-export async function agentesInstalados(cli = ''): Promise<AgenteInstalado[]> {
-  const r = (await rodarOrca(['agent', 'installed'], { preferido: cli, timeoutMs: 20_000 })) as {
+/** Os agentes que o Orca acha neste computador ou, com `ambiente`, num servidor Orca (o de um host SSH). */
+export async function agentesInstalados(cli = '', ambiente?: string): Promise<AgenteInstalado[]> {
+  const args = ['agent', 'installed', ...(ambiente ? ['--environment', ambiente] : [])]
+  const r = (await rodarOrca(args, { preferido: cli, timeoutMs: ambiente ? 45_000 : 20_000 })) as {
     agents?: { id?: string; name?: string; default?: boolean }[]
   }
   return (r?.agents ?? [])

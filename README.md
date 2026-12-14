@@ -63,6 +63,24 @@ official installer from [pi.dev](https://pi.dev) and runs it without questions, 
 the installer suggests: it installs Node.js if it is missing and adds Pi to your PATH. Progress
 shows on the tab. When it ends, open Orca's agent picker: Pi appears with your providers' models.
 
+**On SSH servers.** In an SSH workspace, Orca runs the agents on the server itself, so the picker
+there lists only what the server's own Pi knows. The section **On SSH servers** of the Providers
+tab shows each SSH host of Orca and does the rest:
+- If ARGUS can't sign in to the server yet, type the password once: ARGUS puts its key on the
+  server, like **Password just once** in ARGUS Hosts, and doesn't keep the password.
+- If Pi is missing there, **Install Pi on this server** runs Pi's official installer on the server,
+  in your account, without questions.
+- With Pi there, ARGUS writes your providers to the server's `~/.pi/agent/models.json`, again only
+  its own `argus-orca-*` entries. Pi on the server reaches them through a reverse tunnel in the
+  plugin's SSH connection (`127.0.0.1:47616` on the server, or the next free port) that leads to the
+  bridge on this computer. Your keys never leave this computer: the server gets a token made for
+  that server only, which works only through its tunnel. For this, ARGUS keeps the SSH connection
+  open, so the models work there while this computer is on with Orca open.
+- When the server's Orca doesn't find the `pi` command, ARGUS adds a `pi` link next to an agent
+  it already finds there, such as `claude`, and never replaces an existing file.
+- **Take the providers to this server** turns this off; the ARGUS entries then leave the server's
+  `models.json`.
+
 **Claude Code with another provider.** Choose a provider and a model on the Providers tab. From
 then on, when Orca starts Claude Code, ARGUS points it at that provider:
 - A provider with an Anthropic-compatible endpoint is used directly. Turn on the switch on that tab
@@ -169,7 +187,10 @@ warning. Close that program or remove the other copy, then turn ARGUS off and on
   requests from web pages, and the bridge requires a random token made for your install.
 - Provider keys stay in the plugin's encrypted secrets file, and SSH passwords are never stored.
 - Pi's `models.json` gets a token per provider that only the local bridge accepts, never a key.
-- **Install Pi** downloads Pi's official installer from `pi.dev` only when you click it.
+- **Install Pi** downloads Pi's official installer from `pi.dev` only when you click it, on this
+  computer or on an SSH server.
+- On an SSH server, Pi's `models.json` gets a token made for that server, never a key. It works
+  only through the plugin's tunnel, which listens on the server's `127.0.0.1` only.
 - Host keys are checked against `~/.ssh/known_hosts` the way OpenSSH does. A host seen for the
   first time is trusted and recorded; a host whose key changed is refused.
 
@@ -195,6 +216,7 @@ orca plugin dev watch .     # loads this folder into Orca and streams its logs
 | `src/i18n.ts` | All interface text, in English, Portuguese and Spanish. |
 | `src/core/` | Providers, chat, orchestration, MCP, the Anthropic ↔ OpenAI bridge and SSH (`core/ssh/`). |
 | `src/core/pi.ts`, `src/core/instalarPi.ts` | The providers in Pi's `models.json`; the **Install Pi** button. |
+| `src/core/piRemoto.ts`, `src/core/piServidores.ts`, `src/core/ssh/tunel.ts` | Pi on SSH servers: install, the server's `models.json` and the reverse tunnel to the bridge. |
 | `src/core/contas.ts` | Account switching when one hits its limit. |
 | `assets/provedores/` | Provider icons. See [assets/provedores/README.md](assets/provedores/README.md). |
 | `vendor/ssh2.cjs` | ssh2 1.17.0 as one JavaScript file. See [vendor/README.md](vendor/README.md). |
@@ -233,6 +255,17 @@ ARGUS Desktop. A interface segue o idioma do Orca: português, inglês ou espanh
   - Sem o Pi, a aba avisa e oferece **Instalar o Pi**: o ARGUS roda o instalador oficial do
     [pi.dev](https://pi.dev), com o Node.js junto se faltar. Depois é só abrir o seletor de
     agentes do Orca.
+  - **Nos servidores SSH.** Num workspace SSH, o Orca roda os agentes no próprio servidor, e o
+    seletor de lá só mostra o que o Pi de lá conhece. A seção **Nos servidores SSH** da aba
+    Provedores mostra cada host SSH do Orca:
+    - Se o ARGUS ainda não entra no servidor, digite a senha uma vez. O ARGUS põe a chave dele lá e
+      não guarda a senha.
+    - Sem o Pi lá, **Instalar o Pi neste servidor** roda o instalador oficial no servidor, na sua
+      conta.
+    - Com o Pi lá, o ARGUS escreve os seus provedores no `~/.pi/agent/models.json` do servidor. O
+      Pi de lá chega a eles por um túnel da conexão SSH do plugin até a ponte deste computador.
+    - As chaves não saem daqui: o servidor recebe só um token, que vale apenas pelo túnel. Por isso
+      os modelos funcionam lá enquanto este computador está ligado com o Orca aberto.
 - **Contas.** Com duas ou mais contas do Codex ou do Claude Code no Orca, a aba **Contas** troca
   sozinha para uma livre quando a conta em uso bate o limite. Com **Continuar o trabalho**, a
   sessão que parou reabre na conta nova e segue de onde estava.

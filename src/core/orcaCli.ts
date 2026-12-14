@@ -98,6 +98,22 @@ export type HostOrca = {
   machineName?: string
 }
 
+/** Um servidor Orca salvo; `sshTargetId` quando o Orca o pôs num host SSH (o orcad). */
+export type AmbienteOrca = { id: string; nome: string; sshTargetId?: string }
+
+export async function listarAmbientesOrca(preferido = ''): Promise<AmbienteOrca[]> {
+  const r = (await rodarOrca(['environment', 'list'], { preferido, timeoutMs: 15_000 })) as { environments?: unknown[] }
+  const lista: AmbienteOrca[] = []
+  for (const item of Array.isArray(r?.environments) ? r.environments : []) {
+    if (!item || typeof item !== 'object') continue
+    const e = item as { id?: unknown; name?: unknown; orcadDeployment?: { sshTargetId?: unknown } }
+    if (typeof e.id !== 'string' || !e.id) continue
+    const alvo = e.orcadDeployment?.sshTargetId
+    lista.push({ id: e.id, nome: typeof e.name === 'string' ? e.name : e.id, ...(typeof alvo === 'string' && alvo ? { sshTargetId: alvo } : {}) })
+  }
+  return lista
+}
+
 export async function listarHostsOrca(preferido = ''): Promise<HostOrca[]> {
   const r = (await rodarOrca(['host', 'list'], { preferido, timeoutMs: 10_000 })) as { hosts?: HostOrca[] }
   return Array.isArray(r?.hosts) ? r.hosts : []

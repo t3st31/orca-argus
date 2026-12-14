@@ -2,7 +2,7 @@
 // parciais, provedores e a configuração. `orca plugin test .` roda em Node.
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
-import type { ConfigOrq, ContextoOrq, EstadoContasPublico, EstadoGeral, MissaoPublica, PresetPublico, ProvedorPublico } from './protocol'
+import type { ConfigOrq, ContextoOrq, EstadoContasPublico, EstadoGeral, MissaoPublica, PiRemotoPublico, PresetPublico, ProvedorPublico } from './protocol'
 
 const CONFIG: ConfigOrq = { maxParalelo: 4, maxFrentes: 4, rodadasRevisao: 2, modeloPlanejador: '', modeloRevisor: '', modeloSintese: '', poolSubagentes: [], agentePadrao: 'claude', limiteAgenteMin: 60 }
 
@@ -442,4 +442,111 @@ test('sem o Pi: o botão instala pelo instalador oficial, mostra o progresso, a 
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
   await view.unmount()
+})
+
+test('servidores SSH: entrar com a senha uma vez, instalar o Pi lá, ver o progresso e os provedores chegando', async () => {
+  const base: PiRemotoPublico = paraJson({ hostId: 'orca:ssh-1', nome: 'Servidor do projeto', origem: 'orca' as const, acesso: 'sem-acesso' as const, erroAcesso: 'All configured authentication methods failed', orcaConectado: true, verificando: false, levar: true })
+  let servidores: PiRemotoPublico[] = [base]
+  const host = mockHost({
+    requests: {
+      'geral.estado': () => ESTADO,
+      'geral.idioma': null,
+      'orq.listar': [],
+      'orq.contexto': CONTEXTO,
+      'contas.estado': CONTAS,
+      'provedores.listar': () => ({ presets: PRESETS, provedores: [], claudeCode: null }),
+      'pi.sincronizar': () => ESTADO.pi,
+      'piRemoto.listar': () => servidores,
+      'hosts.semSenha': () => ({ ok: true, passos: [], reconectarNoOrca: false }),
+      'piRemoto.instalar': () => servidores[0],
+      'piRemoto.cancelar': () => servidores[0],
+      'piRemoto.verificar': () => servidores[0],
+      'piRemoto.levar': (dados) => ({ ...servidores[0], levar: (dados as { levar: boolean }).levar })
+    }
+  })
+  const view = await mount(panel, { host, locale: 'pt-BR' })
+  await view.select({ label: 'Seções do ARGUS' }, 'provedores')
+  assert.deepEqual(pedidos(host, 'piRemoto.listar')[0], { verificar: true }, 'ao abrir, olha os servidores que o Orca tem conectados')
+
+  // O ARGUS ainda não entra: pede a senha uma vez, e ela vai para o "senha uma vez só".
+  assert.ok(view.find({ text: 'Nos servidores SSH' }), view.summary().join('\n'))
+  assert.ok(view.find({ type: 'Callout', label: contem('O ARGUS ainda não entra neste servidor') }), view.summary().join('\n'))
+  assert.ok(view.find({ type: 'Badge', text: 'Sem acesso' }))
+  await view.type({ label: 'Senha do servidor' }, 'senha-de-teste')
+  await view.press({ role: 'button', text: 'Entrar e configurar' })
+  assert.deepEqual(pedidos(host, 'hosts.semSenha'), [{ id: 'orca:ssh-1', senha: 'senha-de-teste' }])
+  assert.ok(!JSON.stringify(view.summary()).includes('senha-de-teste'), 'o campo fica vazio depois do clique')
+
+  // Sem o Pi lá: o botão instala no servidor.
+  servidores = [paraJson({ ...base, acesso: 'conectado' as const, erroAcesso: undefined, pi: null, verificadoEm: 1 })]
+  await view.post('piRemoto.mudou', { hosts: servidores })
+  assert.ok(view.find({ type: 'Callout', label: contem('Falta o Pi neste servidor') }), view.summary().join('\n'))
+  assert.ok(view.find({ type: 'Badge', text: 'Sem o Pi' }))
+  await view.press({ role: 'button', text: 'Instalar o Pi neste servidor' })
+  assert.deepEqual(pedidos(host, 'piRemoto.instalar'), [{ hostId: 'orca:ssh-1' }])
+
+  // O progresso chega pelo evento, com as linhas do instalador de lá; dá para cancelar.
+  servidores = [paraJson({ ...servidores[0], instalacao: { rodando: true, etapa: 'instalar' as const, linhas: ['Installing Pi...', 'Installing managed Pi dependencies'], inicio: 1 } })]
+  await view.post('piRemoto.mudou', { hosts: servidores })
+  assert.ok(view.find({ type: 'Callout', label: contem('Instalando o Pi no servidor') }), view.summary().join('\n'))
+  assert.ok(view.find({ type: 'Code', text: contem('Installing managed Pi dependencies') }))
+  await view.press({ role: 'button', text: 'Cancelar' })
+  assert.deepEqual(pedidos(host, 'piRemoto.cancelar'), [{ hostId: 'orca:ssh-1' }])
+
+  // Falhou: diz o porquê e oferece tentar de novo.
+  servidores = [
+    paraJson({ ...servidores[0], instalacao: { rodando: false, ok: false, falha: 'saida' as const, detalhe: 'Error: Pi requires Node.js 22.19 or newer', linhas: ['Error: Pi requires Node.js 22.19 or newer'], inicio: 1, fim: 2 } })
+  ]
+  await view.post('piRemoto.mudou', { hosts: servidores })
+  assert.ok(view.find({ type: 'Callout', label: contem('Não deu para instalar o Pi no servidor') }), view.summary().join('\n'))
+  assert.ok(view.find({ type: 'Code', text: contem('requires Node.js 22.19') }))
+  await view.press({ role: 'button', text: 'Tentar de novo' })
+  assert.equal(pedidos(host, 'piRemoto.instalar').length, 2)
+
+  // Pronto: o túnel ligado, os provedores lá e o Orca de lá mostrando o Pi.
+  servidores = [
+    paraJson({
+      ...base,
+      acesso: 'conectado' as const,
+      erroAcesso: undefined,
+      verificadoEm: 3,
+      pi: { versao: '1.10.0', caminho: '/home/deploy/.local/bin/pi' },
+      orcaVe: true,
+      tunel: { ativo: true, porta: 47616 },
+      sincronizado: { provedores: 1, modelos: 11, em: 3, arquivo: '/home/deploy/.pi/agent/models.json' },
+      instalacao: { rodando: false, ok: true, versao: '1.10.0', comando: '/home/deploy/.local/bin/pi', orcaVe: true, linhas: [], inicio: 1, fim: 3 }
+    })
+  ]
+  await view.post('piRemoto.mudou', { hosts: servidores })
+  assert.ok(view.find({ type: 'Callout', label: contem('Pi 1.10.0 instalado no servidor') }), view.summary().join('\n'))
+  assert.ok(view.find({ type: 'Badge', text: 'Pi 1.10.0' }))
+  assert.ok(view.find({ type: 'Badge', text: 'Provedores lá' }))
+  assert.ok(view.find({ type: 'Badge', text: 'No seletor do Orca' }))
+  assert.ok(view.find({ text: 'Ligado a este computador (porta 47616 no servidor)' }))
+  assert.ok(view.find({ text: '1 provedor(es), 11 modelo(s) no Pi do servidor' }))
+  assert.ok(view.find({ text: contem('O Orca de lá já mostra o Pi') }))
+  await view.press({ role: 'button', text: 'Entendi' })
+  assert.equal(view.find({ type: 'Callout', label: contem('Pi 1.10.0 instalado no servidor') }), null)
+
+  // Desligar os provedores neste servidor.
+  await view.toggle({ label: 'Levar os provedores para este servidor' })
+  assert.deepEqual(pedidos(host, 'piRemoto.levar'), [{ hostId: 'orca:ssh-1', levar: false }])
+  assert.ok(view.find({ text: 'Os seus provedores não vão para este servidor.' }), view.summary().join('\n'))
+
+  // Sem servidores: a seção explica o que é, em vez de sumir.
+  await view.post('piRemoto.mudou', { hosts: [] })
+  assert.ok(view.find({ type: 'EmptyState', label: contem('Nenhum servidor SSH no Orca') }) ?? view.find({ text: 'Nenhum servidor SSH no Orca' }), view.summary().join('\n'))
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+
+  // Em inglês, a mesma seção (sem português).
+  const viewEn = await mount(panel, { host, locale: 'en' })
+  await viewEn.select({ label: 'ARGUS sections' }, 'provedores')
+  await viewEn.post('piRemoto.mudou', { hosts: [paraJson({ ...base, acesso: 'conectado' as const, erroAcesso: undefined, pi: null, verificadoEm: 1 })] })
+  assert.ok(viewEn.find({ text: 'On SSH servers' }), viewEn.summary().join('\n'))
+  assert.ok(viewEn.find({ role: 'button', text: 'Install Pi on this server' }), viewEn.summary().join('\n'))
+  await viewEn.unmount()
 })

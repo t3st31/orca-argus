@@ -19,6 +19,11 @@ export function tokenDerivado(token: string, provedorId: string): string {
   return createHmac('sha256', token).update(`argus-orca-pi:${provedorId}`).digest('hex').slice(0, 48)
 }
 
+/** O token de um provedor no Pi de um servidor SSH: um por servidor, que só vale pelo túnel dele. */
+export function tokenDoServidor(token: string, hostId: string, provedorId: string): string {
+  return tokenDerivado(token, `${provedorId}@${hostId}`)
+}
+
 /** Cabeçalhos do cliente que não seguem para o provedor (conexão, autenticação, navegador). */
 const NAO_REPASSAR = new Set([
   'host',
@@ -254,7 +259,17 @@ export class PonteAnthropic {
   private servidor: http.Server | null = null
 
   constructor(
-    private readonly opcoes: { porta: number; token: () => string; provedores: RegistroProvedores; log: (m: string) => void }
+    private readonly opcoes: {
+      porta: number
+      token: () => string
+      provedores: RegistroProvedores
+      log: (m: string) => void
+      /**
+       * Os túneis dos servidores SSH (o Pi de lá chega aqui por eles): a porta de cada um (a que vem
+       * no Host) e os tokens daquele servidor para um provedor.
+       */
+      tuneis?: () => { portas: number[]; tokens: (provedorId: string) => string[] }
+    }
   ) {
     this.estado = { ouvindo: false, porta: opcoes.porta, pedidos: 0 }
   }
@@ -320,13 +335,22 @@ export class PonteAnthropic {
     const token = this.opcoes.token()
     if (!token || !enviado) return false
     if (igual(enviado, token)) return true
-    return !!provedorId && igual(enviado, tokenDerivado(token, provedorId))
+    if (!provedorId) return false
+    if (igual(enviado, tokenDerivado(token, provedorId))) return true
+    return (this.opcoes.tuneis?.().tokens(provedorId) ?? []).some((t) => igual(enviado, t))
+  }
+
+  /** O Host de um pedido: esta porta ou a de um túnel (no servidor, o Pi fala com 127.0.0.1:<porta do túnel>). */
+  private hostAceito(host: string): boolean {
+    const m = /^(127\.0\.0\.1|localhost):(\d+)$/.exec(host)
+    if (!m) return false
+    const porta = Number(m[2])
+    return porta === this.opcoes.porta || (this.opcoes.tuneis?.().portas ?? []).includes(porta)
   }
 
   private async atender(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const porta = this.opcoes.porta
     const host = (req.headers.host ?? '').toLowerCase()
-    if (host !== `127.0.0.1:${porta}` && host !== `localhost:${porta}`) return this.json(res, 403, erroAnthropic(403, 'forbidden host').corpo)
+    if (!this.hostAceito(host)) return this.json(res, 403, erroAnthropic(403, 'forbidden host').corpo)
     if (req.headers.origin !== undefined) return this.json(res, 403, erroAnthropic(403, 'browser requests are not accepted').corpo)
     const enviado = String(req.headers['x-api-key'] ?? '') || String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
     const url = req.url ?? ''

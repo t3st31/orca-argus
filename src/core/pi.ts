@@ -91,25 +91,17 @@ export function provedoresParaPi(lista: Provedor[], opcoes: OpcoesPi): Record<st
 
 export type EstadoPi = { arquivo: string; existe: boolean; provedores: number; modelos: number; mudou: boolean; erro?: string; em: number }
 
+export type MinhaEntrada = (chave: string, entrada: unknown) => boolean
+
+/** O models.json com as entradas do ARGUS no lugar: `novo` só quando precisa escrever. */
+export type Mescla = { novo?: string; existe: boolean; erro?: string }
+
 /**
- * Escreve os provedores do ARGUS no models.json do Pi. Só mexe nas entradas "argus-orca-*" que são
- * deste plugin (`minha`): tira as que não valem mais e põe as novas; o resto do arquivo fica igual.
- * Um arquivo que não é JSON válido não é tocado. Antes da primeira escrita guarda uma cópia.
+ * Junta as entradas "argus-orca-*" desejadas ao models.json que já existe (o do PC ou o de um
+ * servidor). Só mexe nas entradas que são deste plugin (`minha`): tira as que não valem mais e põe
+ * as novas; o resto fica igual. Um arquivo que não é JSON válido não é tocado.
  */
-export async function sincronizarPi(
-  desejados: Record<string, ProvedorPi>,
-  opcoes: { pasta?: string; minha: (chave: string, entrada: unknown) => boolean; criarPasta?: boolean }
-): Promise<EstadoPi> {
-  const pasta = opcoes.pasta ?? pastaDoPi()
-  const arquivo = path.join(pasta, 'models.json')
-  const total = Object.values(desejados).reduce((n, p) => n + p.models.length, 0)
-  const estado = (extra: Partial<EstadoPi>): EstadoPi => ({ arquivo, existe: false, provedores: Object.keys(desejados).length, modelos: total, mudou: false, em: Date.now(), ...extra })
-  let original: string | null = null
-  try {
-    original = await fs.readFile(arquivo, 'utf8')
-  } catch (erro) {
-    if ((erro as NodeJS.ErrnoException).code !== 'ENOENT') return estado({ erro: textoDoErro(erro) })
-  }
+export function mesclarModelsJson(original: string | null, desejados: Record<string, ProvedorPi>, minha: MinhaEntrada, arquivo: string): Mescla {
   let raiz: Record<string, unknown> = {}
   if (original !== null && original.trim()) {
     try {
@@ -117,23 +109,50 @@ export async function sincronizarPi(
       if (!lido || typeof lido !== 'object' || Array.isArray(lido)) throw new Error('not an object')
       raiz = lido as Record<string, unknown>
     } catch (erro) {
-      return estado({ existe: true, erro: `${arquivo}: ${textoDoErro(erro)}` })
+      return { existe: true, erro: `${arquivo}: ${textoDoErro(erro)}` }
     }
   }
   const antes = raiz.providers
-  if (antes !== undefined && (!antes || typeof antes !== 'object' || Array.isArray(antes))) return estado({ existe: original !== null, erro: `${arquivo}: "providers" is not an object` })
+  if (antes !== undefined && (!antes || typeof antes !== 'object' || Array.isArray(antes))) return { existe: original !== null, erro: `${arquivo}: "providers" is not an object` }
   const provedores: Record<string, unknown> = {}
   for (const [chave, valor] of Object.entries((antes as Record<string, unknown>) ?? {})) {
-    if (chave.startsWith(PREFIXO_PI) && !(chave in desejados) && opcoes.minha(chave, valor)) continue
+    if (chave.startsWith(PREFIXO_PI) && !(chave in desejados) && minha(chave, valor)) continue
     provedores[chave] = chave in desejados ? desejados[chave] : valor
   }
   for (const [chave, valor] of Object.entries(desejados)) if (!(chave in provedores)) provedores[chave] = valor
   // Igual ao que já está (mesmo que formatado de outro jeito): não reescreve, para o Orca não
   // reconsultar o Pi à toa.
-  if (original !== null && JSON.stringify(provedores) === JSON.stringify(antes ?? {})) return estado({ existe: true })
-  const novo = `${JSON.stringify({ ...raiz, providers: provedores }, null, 2)}\n`
+  if (original !== null && JSON.stringify(provedores) === JSON.stringify(antes ?? {})) return { existe: true }
   // Nada do ARGUS para escrever e nada nosso para tirar: não cria o arquivo à toa.
-  if (original === null && !Object.keys(desejados).length) return estado({})
+  if (original === null && !Object.keys(desejados).length) return { existe: false }
+  return { existe: original !== null, novo: `${JSON.stringify({ ...raiz, providers: provedores }, null, 2)}\n` }
+}
+
+/** Provedores e modelos que um conjunto de entradas leva. */
+export function contarPi(desejados: Record<string, ProvedorPi>): { provedores: number; modelos: number } {
+  return { provedores: Object.keys(desejados).length, modelos: Object.values(desejados).reduce((n, p) => n + p.models.length, 0) }
+}
+
+/**
+ * Escreve os provedores do ARGUS no models.json do Pi deste computador (ver `mesclarModelsJson`).
+ * Antes da primeira escrita guarda uma cópia.
+ */
+export async function sincronizarPi(
+  desejados: Record<string, ProvedorPi>,
+  opcoes: { pasta?: string; minha: MinhaEntrada; criarPasta?: boolean }
+): Promise<EstadoPi> {
+  const pasta = opcoes.pasta ?? pastaDoPi()
+  const arquivo = path.join(pasta, 'models.json')
+  const estado = (extra: Partial<EstadoPi>): EstadoPi => ({ arquivo, existe: false, ...contarPi(desejados), mudou: false, em: Date.now(), ...extra })
+  let original: string | null = null
+  try {
+    original = await fs.readFile(arquivo, 'utf8')
+  } catch (erro) {
+    if ((erro as NodeJS.ErrnoException).code !== 'ENOENT') return estado({ erro: textoDoErro(erro) })
+  }
+  const mescla = mesclarModelsJson(original, desejados, opcoes.minha, arquivo)
+  if (mescla.erro || mescla.novo === undefined) return estado({ existe: mescla.existe, ...(mescla.erro ? { erro: mescla.erro } : {}) })
+  const novo = mescla.novo
   // Pi ainda não instalado (ou não confirmado): não cria a pasta dele; quando ele aparecer, escreve.
   if (original === null && opcoes.criarPasta === false) {
     try {

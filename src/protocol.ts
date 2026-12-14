@@ -78,6 +78,41 @@ export type InstalacaoPiPublica = {
   fim?: number
 }
 
+/**
+ * O Pi num servidor SSH do Orca: um workspace SSH roda os agentes no próprio servidor, então o Pi e
+ * os provedores do ARGUS precisam estar lá (os provedores chegam pela ponte deste computador, por um
+ * túnel da conexão SSH do plugin).
+ */
+export type PiRemotoPublico = {
+  hostId: string
+  nome: string
+  origem: 'local' | 'orca' | 'ssh-config' | 'manual'
+  /** A conexão SSH do plugin com o servidor. */
+  acesso: 'desconectado' | 'conectando' | 'conectado' | 'reconectando' | 'sem-acesso' | 'erro'
+  erroAcesso?: string
+  /** O Orca está conectado ao servidor (null: o Orca não respondeu). */
+  orcaConectado?: boolean | null
+  verificando: boolean
+  verificadoEm?: number
+  /** Servidor sem shell POSIX (Windows): o Pi lá fica de fora. */
+  semShell?: boolean
+  /** O Pi lá: null quando não está instalado; ausente enquanto não se sabe. */
+  pi?: { versao?: string; caminho?: string } | null
+  /** O Orca de lá já lista o Pi entre os agentes (null: não deu para saber). */
+  orcaVe?: boolean | null
+  /** O Orca ainda não abriu um workspace neste servidor. */
+  semServidorOrca?: boolean
+  /** Os provedores vão para este servidor (ligado por padrão). */
+  levar: boolean
+  sincronizado?: { provedores: number; modelos: number; em: number; arquivo: string }
+  erroSincronizar?: string
+  tunel?: { ativo: boolean; porta?: number; erro?: string }
+  /** O link `pi` que o ARGUS pôs numa pasta onde o Orca de lá procura. */
+  link?: string
+  instalacao?: InstalacaoPiPublica
+  erro?: string
+}
+
 export type JanelaPublica = { usado: number; reiniciaEm?: number }
 export type UsoContaPublico = { status: string; contaLida?: string; sessao?: JanelaPublica; semanal?: JanelaPublica; mensal?: JanelaPublica; plano?: string; erro?: string; atualizadoEm?: number }
 export type ContaPublica = { id: string; rotulo: string; email: string; emUso: boolean; limitadaAte?: number; motivo?: string }
@@ -229,6 +264,12 @@ declare module 'orca' {
     'pi.sincronizar': { output: EstadoPiPublico }
     'pi.instalar': { output: EstadoPiPublico }
     'pi.cancelarInstalacao': { output: EstadoPiPublico }
+    /** Os servidores SSH; `verificar`: entra (por chave) nos que o Orca tem conectados e olha o Pi. */
+    'piRemoto.listar': { input: { verificar?: boolean }; output: PiRemotoPublico[] }
+    'piRemoto.verificar': { input: { hostId: string }; output: PiRemotoPublico }
+    'piRemoto.instalar': { input: { hostId: string }; output: PiRemotoPublico }
+    'piRemoto.cancelar': { input: { hostId: string }; output: PiRemotoPublico }
+    'piRemoto.levar': { input: { hostId: string; levar: boolean }; output: PiRemotoPublico }
 
     'contas.estado': { input: { atualizar?: boolean }; output: EstadoContasPublico }
     'contas.config': { input: { ligado?: boolean; retomar?: boolean }; output: EstadoContasPublico }
@@ -281,5 +322,6 @@ declare module 'orca' {
     'geral.mudou': { estado: EstadoGeral }
     'contas.mudou': { estado: EstadoContasPublico }
     'provedores.mudou': { provedores: ProvedorPublico[] }
+    'piRemoto.mudou': { hosts: PiRemotoPublico[] }
   }
 }

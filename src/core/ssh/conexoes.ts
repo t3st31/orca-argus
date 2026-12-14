@@ -7,6 +7,7 @@ import { ssh2 } from './ssh2'
 import { chavesDisponiveis } from './chaves'
 import { VerificadorDeHost, algoritmosParaTipos } from './knownHosts'
 import { readFile } from 'node:fs/promises'
+import { StringDecoder } from 'node:string_decoder'
 import { dormir, textoDoErro } from '../util'
 import { t } from '../../i18n'
 
@@ -184,6 +185,8 @@ export class ConexaoSsh extends EventEmitter {
         this.tentativa = 0
         this.conectadoDesde = Date.now()
         this.mudar('conectado')
+        // Quem pendura algo na sessão (o túnel do Pi) refaz a cada conexão nova.
+        this.emit('pronto', cliente)
         resolve(cliente)
       })
       cliente.on('error', (erro: Error) => {
@@ -285,6 +288,66 @@ export class ConexaoSsh extends EventEmitter {
     return this.sftpAberto
   }
 
+  /** A sessão aberta agora (sem conectar). */
+  get clienteAberto(): Client | null {
+    return this.estado === 'conectado' ? this.cliente : null
+  }
+
+  /** Marca a sessão como em uso (o túnel do Pi conta como uso). */
+  usar(): void {
+    this.ultimoUso = Date.now()
+  }
+
+  /**
+   * Roda um comando e entrega a saída (stdout e stderr juntos) linha a linha, até ele terminar.
+   * O tempo-limite e o cancelamento fecham o canal; quem roda algo longo deve também parar o
+   * processo do outro lado (o sshd não repassa sinais em todo servidor).
+   */
+  async fluxo(
+    comando: string,
+    aoLinha: (linha: string) => void,
+    opcoes: { sinal?: AbortSignal; limiteMs: number; entrada?: string }
+  ): Promise<{ codigo: number | null; motivo?: 'tempo' | 'cancelado' }> {
+    if (opcoes.sinal?.aborted) return { codigo: null, motivo: 'cancelado' }
+    const canal = await this.canal(comando)
+    return new Promise((resolve) => {
+      let resto = ''
+      let motivo: 'tempo' | 'cancelado' | undefined
+      const saida = new StringDecoder('utf8')
+      const erros = new StringDecoder('utf8')
+      const ler = (decodificador: StringDecoder) => (pedaco: Buffer): void => {
+        this.ultimoUso = Date.now()
+        resto += decodificador.write(pedaco)
+        const partes = resto.split('\n')
+        resto = partes.pop() ?? ''
+        for (const p of partes) aoLinha(p)
+      }
+      const fechar = (porque: 'tempo' | 'cancelado'): void => {
+        motivo ??= porque
+        try {
+          canal.signal('TERM')
+        } catch {
+          // nem todo servidor aceita sinal
+        }
+        canal.close()
+      }
+      const relogio = setTimeout(() => fechar('tempo'), opcoes.limiteMs)
+      const aoCancelar = (): void => fechar('cancelado')
+      opcoes.sinal?.addEventListener('abort', aoCancelar, { once: true })
+      canal.on('data', ler(saida))
+      canal.stderr.on('data', ler(erros))
+      canal.on('close', (codigo: number | null) => {
+        clearTimeout(relogio)
+        opcoes.sinal?.removeEventListener('abort', aoCancelar)
+        resto += saida.end() + erros.end()
+        if (resto) aoLinha(resto)
+        resolve({ codigo: typeof codigo === 'number' ? codigo : null, ...(motivo ? { motivo } : {}) })
+      })
+      if (opcoes.entrada !== undefined) canal.end(opcoes.entrada)
+      else canal.end()
+    })
+  }
+
   /** Abre um canal de comando (para fluxos, como tar). */
   async canal(comando: string): Promise<ClientChannel> {
     const cliente = await this.obterCliente()
@@ -307,8 +370,11 @@ export class ConexaoSsh extends EventEmitter {
           reject(erro)
           return
         }
-        let stdout = ''
-        let stderr = ''
+        // Bytes, decodificados no fim: um caractere de vários bytes pode chegar partido em dois pedaços.
+        const saida: Buffer[] = []
+        const erros: Buffer[] = []
+        let tamSaida = 0
+        let tamErros = 0
         let truncado = false
         let acabou = false
         const timer = setTimeout(() => {
@@ -330,19 +396,26 @@ export class ConexaoSsh extends EventEmitter {
         }
         opcoes.signal?.addEventListener('abort', aoAbortar, { once: true })
         canal.on('data', (d: Buffer) => {
-          if (stdout.length < max) stdout += d.toString('utf8')
-          else truncado = true
+          if (tamSaida < max) {
+            saida.push(d)
+            tamSaida += d.length
+          } else truncado = true
         })
         canal.stderr.on('data', (d: Buffer) => {
-          if (stderr.length < max) stderr += d.toString('utf8')
-          else truncado = true
+          if (tamErros < max) {
+            erros.push(d)
+            tamErros += d.length
+          } else truncado = true
         })
         canal.on('close', (codigo: number | null, sinal?: string) => {
           if (acabou) return
           acabou = true
           clearTimeout(timer)
           opcoes.signal?.removeEventListener('abort', aoAbortar)
-          resolve({ codigo: codigo ?? null, sinal: sinal || undefined, stdout: stdout.slice(0, max), stderr: stderr.slice(0, max), truncado })
+          if (tamSaida > max || tamErros > max) truncado = true
+          const stdout = Buffer.concat(saida).subarray(0, max).toString('utf8')
+          const stderr = Buffer.concat(erros).subarray(0, max).toString('utf8')
+          resolve({ codigo: codigo ?? null, sinal: sinal || undefined, stdout, stderr, truncado })
         })
         if (opcoes.entrada !== undefined) canal.end(opcoes.entrada)
         else canal.end()

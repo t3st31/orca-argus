@@ -1482,6 +1482,65 @@ function PiProntoNoServidor({ s }: { s: PiRemotoPublico }) {
   )
 }
 
+const NOMES_AGENTES: Record<string, string> = {
+  claude: 'Claude Code',
+  codex: 'Codex',
+  gemini: 'Gemini CLI',
+  antigravity: 'Antigravity',
+  opencode: 'OpenCode',
+  cursor: 'Cursor',
+  droid: 'Droid',
+  amp: 'Amp'
+}
+
+/** As ferramentas do ARGUS para os agentes do servidor: com elas, os servidores se enxergam. */
+function FerramentasNoServidor({ s }: { s: PiRemotoPublico }) {
+  const mudando = estaOcupado(`prFerr:${s.hostId}`)
+  const ok = (s.mcp?.agentes ?? []).filter((a) => a.ok).map((a) => NOMES_AGENTES[a.agente] ?? a.agente)
+  const falhas = (s.mcp?.agentes ?? []).filter((a) => !a.ok)
+  return (
+    <Stack gap="xs">
+      <Switch
+        label={t('pr.ferramentas')}
+        checked={s.ferramentas}
+        disabled={mudando}
+        onChange={(v) => void acao(`prFerr:${s.hostId}`, async () => trocarServidor(await pedir('piRemoto.ferramentas', { hostId: s.hostId, ligadas: v }, { timeoutMs: 120_000 })))}
+      />
+      <Text size="xs" muted>
+        {t('pr.ferramentasDescricao')}
+      </Text>
+      {!s.ferramentas ? (
+        <Text size="sm" muted>
+          {t('pr.ferramentasDesligadas')}
+        </Text>
+      ) : s.mcp ? (
+        <Stack gap="xs">
+          {ok.length > 0 ? (
+            <Text size="sm" tone="success">
+              {t('pr.ferramentasOk', { agentes: ok.join(', ') })}
+            </Text>
+          ) : (
+            falhas.length === 0 && (
+              <Text size="sm" muted>
+                {t('pr.ferramentasSemAgente')}
+              </Text>
+            )
+          )}
+          {falhas.map((a) => (
+            <Text key={a.agente} size="sm" tone="warning">
+              {t('pr.ferramentasFalhou', { agente: NOMES_AGENTES[a.agente] ?? a.agente, erro: (a.erro ?? '').slice(0, 300) })}
+            </Text>
+          ))}
+        </Stack>
+      ) : (
+        <Text size="sm" muted>
+          {s.tunel?.erro ? t('pr.tunelErro', { erro: s.tunel.erro }) : t('pr.ferramentasAbrindo')}
+        </Text>
+      )}
+    </Stack>
+  )
+}
+
 function ServidorPi({ s }: { s: PiRemotoPublico }) {
   const inst = s.instalacao
   let corpo
@@ -1491,8 +1550,7 @@ function ServidorPi({ s }: { s: PiRemotoPublico }) {
         {t('pr.semShell')}
       </Text>
     )
-  else if (inst?.rodando) corpo = <InstalandoNoServidor s={s} inst={inst} />
-  else if (s.acesso === 'sem-acesso') corpo = <EntrarNoServidor s={s} />
+  else if (s.acesso === 'sem-acesso' && !inst?.rodando) corpo = <EntrarNoServidor s={s} />
   else if (s.verificando && s.pi === undefined)
     corpo = (
       <Row gap="sm">
@@ -1500,8 +1558,13 @@ function ServidorPi({ s }: { s: PiRemotoPublico }) {
         <Text size="sm">{t('pr.verificando')}</Text>
       </Row>
     )
-  else if (s.pi === null) corpo = <SemPiNoServidor s={s} />
-  else if (s.pi) corpo = <PiProntoNoServidor s={s} />
+  else if (s.pi !== undefined || inst?.rodando)
+    corpo = (
+      <Stack gap="sm">
+        <FerramentasNoServidor s={s} />
+        {inst?.rodando ? <InstalandoNoServidor s={s} inst={inst} /> : s.pi === null ? <SemPiNoServidor s={s} /> : <PiProntoNoServidor s={s} />}
+      </Stack>
+    )
   else
     corpo = (
       <Stack gap="xs">
@@ -1521,6 +1584,7 @@ function ServidorPi({ s }: { s: PiRemotoPublico }) {
         <Row gap="xs" wrap>
           {s.pi ? <Badge tone="success">{s.pi.versao ? t('pr.badgePi', { versao: s.pi.versao }) : 'Pi'}</Badge> : s.pi === null ? <Badge tone="warning">{t('pr.badgeSemPi')}</Badge> : null}
           {s.acesso === 'sem-acesso' && <Badge tone="warning">{t('pr.badgeSemAcesso')}</Badge>}
+          {s.ferramentas && (s.mcp?.agentes ?? []).some((a) => a.ok) && <Badge tone="accent">{t('pr.badgeFerramentas')}</Badge>}
           {s.pi && s.levar && s.tunel?.ativo && <Badge tone="accent">{t('pr.badgeLigado')}</Badge>}
           {s.orcaVe === true && <Badge tone="success">{t('pr.badgeNoSeletor')}</Badge>}
           {s.verificando && s.pi !== undefined && <Spinner label={t('pr.verificando')} labelHidden />}

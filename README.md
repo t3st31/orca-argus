@@ -117,6 +117,20 @@ The plugin serves 17 tools at `http://127.0.0.1:47615/mcp`. To give them to your
 
 The host tools can be turned off on the **Agents & MCP** tab.
 
+**Agents on SSH servers get them too.** Orca's server on an SSH host doesn't run plugins and keeps
+its own MCP list, so agents in an SSH workspace would not see these tools. For each SSH host of
+Orca that ARGUS can sign in to, ARGUS registers the server `argus-orca` in the agents installed
+there: Claude Code (through `claude mcp add-json`, user scope), Codex (`~/.codex/config.toml`),
+Gemini CLI, Antigravity, OpenCode, Cursor, Droid and Amp (their own files). It points to the same
+tunnel as the providers, with a token made for that server. From there, an agent:
+- sees every SSH server saved here (`argus_hosts` marks the one it runs on);
+- runs commands and handles files on any of them, and copies files or folders between any two;
+- uses your providers, subagents and missions in mode "api".
+
+The person's computer stays out of reach from servers: `local` is refused there, and the tools
+that drive Orca's agents and terminals on this computer are left out. Turn it off per server with
+**ARGUS tools for the agents on this server** in the **On SSH servers** section.
+
 ### SSH hosts that stay connected
 
 **ARGUS Hosts** lists three kinds of SSH host: your hosts in Orca, the hosts in your
@@ -191,6 +205,9 @@ warning. Close that program or remove the other copy, then turn ARGUS off and on
   computer or on an SSH server.
 - On an SSH server, Pi's `models.json` gets a token made for that server, never a key. It works
   only through the plugin's tunnel, which listens on the server's `127.0.0.1` only.
+- The agents' config files on a server get another token made for that server, for the ARGUS tools
+  only. ARGUS makes those files readable by you only (`chmod go-rwx`) and keeps a copy of each
+  original (`*.argus-orca.bak`). Those tools never reach the person's computer.
 - Host keys are checked against `~/.ssh/known_hosts` the way OpenSSH does. A host seen for the
   first time is trusted and recorded; a host whose key changed is refused.
 
@@ -217,6 +234,7 @@ orca plugin dev watch .     # loads this folder into Orca and streams its logs
 | `src/core/` | Providers, chat, orchestration, MCP, the Anthropic ↔ OpenAI bridge and SSH (`core/ssh/`). |
 | `src/core/pi.ts`, `src/core/instalarPi.ts` | The providers in Pi's `models.json`; the **Install Pi** button. |
 | `src/core/piRemoto.ts`, `src/core/piServidores.ts`, `src/core/ssh/tunel.ts` | Pi on SSH servers: install, the server's `models.json` and the reverse tunnel to the bridge. |
+| `src/core/mcpRemoto.ts` | The ARGUS tools for the agents on SSH servers: the `argus-orca` entry in each agent's own config. |
 | `src/core/contas.ts` | Account switching when one hits its limit. |
 | `assets/provedores/` | Provider icons. See [assets/provedores/README.md](assets/provedores/README.md). |
 | `vendor/ssh2.cjs` | ssh2 1.17.0 as one JavaScript file. See [vendor/README.md](vendor/README.md). |
@@ -266,6 +284,10 @@ ARGUS Desktop. A interface segue o idioma do Orca: português, inglês ou espanh
       Pi de lá chega a eles por um túnel da conexão SSH do plugin até a ponte deste computador.
     - As chaves não saem daqui: o servidor recebe só um token, que vale apenas pelo túnel. Por isso
       os modelos funcionam lá enquanto este computador está ligado com o Orca aberto.
+    - **Ferramentas do ARGUS para os agentes deste servidor:** o ARGUS se registra (como
+      `argus-orca`) no Claude Code, Codex, Gemini, Antigravity, OpenCode, Cursor, Droid e Amp do
+      servidor. Assim os agentes de lá enxergam os outros servidores, rodam comandos neles, copiam
+      arquivos entre eles e usam os seus provedores. Este computador fica fora do alcance deles.
 - **Contas.** Com duas ou mais contas do Codex ou do Claude Code no Orca, a aba **Contas** troca
   sozinha para uma livre quando a conta em uso bate o limite. Com **Continuar o trabalho**, a
   sessão que parou reabre na conta nova e segue de onde estava.

@@ -34,7 +34,24 @@ export type SondagemPi = {
   gerenciado?: string
   versao?: string
   temModels: boolean
+  /** CODEX_HOME e XDG_CONFIG_HOME de um terminal novo (onde o Codex, o OpenCode e o Amp guardam a configuração). */
+  codexHome?: string
+  xdgConfig?: string
+  /** Os agentes instalados lá (id → caminho do comando), para registrar as ferramentas do ARGUS. */
+  comandos: Record<string, string>
   erro?: string
+}
+
+/** Os agentes cujos servidores MCP o ARGUS sabe registrar num servidor, e o comando de cada um. */
+export const COMANDOS_COM_MCP: Record<string, string> = {
+  claude: 'claude',
+  codex: 'codex',
+  gemini: 'gemini',
+  antigravity: 'agy',
+  opencode: 'opencode',
+  cursor: 'cursor-agent',
+  droid: 'droid',
+  amp: 'amp'
 }
 
 /**
@@ -48,13 +65,15 @@ export function scriptSondagem(): string {
     'L=',
     'command -v timeout >/dev/null 2>&1 && L="timeout 25"',
     `case "\${S##*/}" in`,
-    `  fish) PROVA='printf "\\nARGUS_PATH=%s\\nARGUS_PIDIR=%s\\n" (string join : $PATH) "$PI_CODING_AGENT_DIR"' ;;`,
-    `  *) PROVA='printf "\\nARGUS_PATH=%s\\nARGUS_PIDIR=%s\\n" "$PATH" "\${PI_CODING_AGENT_DIR:-}"' ;;`,
+    `  fish) PROVA='printf "\\nARGUS_PATH=%s\\nARGUS_PIDIR=%s\\nARGUS_CODEXHOME=%s\\nARGUS_XDGCONFIG=%s\\n" (string join : $PATH) "$PI_CODING_AGENT_DIR" "$CODEX_HOME" "$XDG_CONFIG_HOME"' ;;`,
+    `  *) PROVA='printf "\\nARGUS_PATH=%s\\nARGUS_PIDIR=%s\\nARGUS_CODEXHOME=%s\\nARGUS_XDGCONFIG=%s\\n" "$PATH" "\${PI_CODING_AGENT_DIR:-}" "\${CODEX_HOME:-}" "\${XDG_CONFIG_HOME:-}"' ;;`,
     'esac',
     'O=$($L "$S" -ilc "$PROVA" </dev/null 2>/dev/null)',
     'case "$O" in *ARGUS_PATH=*) ;; *) O=$($L "$S" -lc "$PROVA" </dev/null 2>/dev/null) ;; esac',
     `P=$(printf '%s\\n' "$O" | sed -n 's/^ARGUS_PATH=//p' | tail -n 1)`,
     `DD=$(printf '%s\\n' "$O" | sed -n 's/^ARGUS_PIDIR=//p' | tail -n 1)`,
+    `CH=$(printf '%s\\n' "$O" | sed -n 's/^ARGUS_CODEXHOME=//p' | tail -n 1)`,
+    `XC=$(printf '%s\\n' "$O" | sed -n 's/^ARGUS_XDGCONFIG=//p' | tail -n 1)`,
     '[ -n "$P" ] || P=$PATH',
     'D=${DD:-$HOME/.pi/agent}',
     // printf, não echo: o echo do dash interpreta barras invertidas.
@@ -75,6 +94,12 @@ export function scriptSondagem(): string {
     `  printf 'ARGUS_PI_VERSION=%s\\n' "$V"`,
     'fi',
     `if [ -f "$D/models.json" ]; then printf 'ARGUS_MODELS=1\\n'; fi`,
+    `printf 'ARGUS_CODEXHOME=%s\\n' "$CH"`,
+    `printf 'ARGUS_XDGCONFIG=%s\\n' "$XC"`,
+    // Os agentes instalados (o comando de cada um no PATH de um terminal novo).
+    ...Object.entries(COMANDOS_COM_MCP).map(
+      ([id, comando]) => `A=$(PATH=$P; command -v ${comando} 2>/dev/null); case "$A" in /*) printf 'ARGUS_CMD_${id}=%s\\n' "$A" ;; esac`
+    ),
     'exit 0',
     ''
   ].join('\n')
@@ -91,7 +116,7 @@ function valorDe(saida: string, chave: string): string | undefined {
 }
 
 export function lerSondagem(saida: string, erro = ''): SondagemPi {
-  if (valorDe(saida, 'OK') !== '1') return { ok: false, temModels: false, erro: (erro || saida).trim().slice(-400) || 'no answer' }
+  if (valorDe(saida, 'OK') !== '1') return { ok: false, temModels: false, comandos: {}, erro: (erro || saida).trim().slice(-400) || 'no answer' }
   const versao = valorDe(saida, 'PI_VERSION')
   return {
     ok: true,
@@ -103,7 +128,14 @@ export function lerSondagem(saida: string, erro = ''): SondagemPi {
     pi: valorDe(saida, 'PI_PATH'),
     gerenciado: valorDe(saida, 'PI_GERENCIADO'),
     ...(versao ? { versao: versao.slice(0, 60) } : {}),
-    temModels: valorDe(saida, 'MODELS') === '1'
+    temModels: valorDe(saida, 'MODELS') === '1',
+    codexHome: valorDe(saida, 'CODEXHOME'),
+    xdgConfig: valorDe(saida, 'XDGCONFIG'),
+    comandos: Object.fromEntries(
+      Object.keys(COMANDOS_COM_MCP)
+        .map((id) => [id, valorDe(saida, `CMD_${id}`)] as const)
+        .filter((par): par is readonly [string, string] => !!par[1])
+    )
   }
 }
 
@@ -112,7 +144,7 @@ export async function sondarPi(canal: CanalRemoto): Promise<SondagemPi> {
     const r = await canal.exec('sh -s', { entrada: scriptSondagem(), timeoutMs: 90_000 })
     return lerSondagem(r.stdout, r.stderr)
   } catch (erro) {
-    return { ok: false, temModels: false, erro: textoDoErro(erro) }
+    return { ok: false, temModels: false, comandos: {}, erro: textoDoErro(erro) }
   }
 }
 

@@ -1,14 +1,17 @@
-// O Pi e os provedores do ARGUS nos servidores SSH do Orca. Um workspace SSH roda os agentes no
-// próprio servidor (o orcad), então o seletor de modelos de lá só mostra o que o Pi DE LÁ conhece.
-// Para cada servidor: olha se o Pi está lá (piRemoto.ts), instala pelo botão, abre um túnel da
-// conexão SSH do plugin até a ponte deste computador (tunel.ts) e mantém o models.json de lá com
-// os provedores daqui. As chaves não saem deste computador: lá fica só um token por servidor, que
-// só vale pelo túnel.
+// O ARGUS nos servidores SSH do Orca. Um workspace SSH roda os agentes no próprio servidor (o
+// orcad), que não roda plugins: o seletor de modelos de lá só mostra o que o Pi DE LÁ conhece, e os
+// agentes de lá não recebem as ferramentas do ARGUS. Para cada servidor: abre um túnel da conexão
+// SSH do plugin até a ponte deste computador (tunel.ts) e
+// - registra as ferramentas do ARGUS (MCP) nos agentes de lá (mcpRemoto.ts): eles enxergam e usam os
+//   outros servidores;
+// - com o Pi lá (instalado pelo botão, piRemoto.ts), mantém o models.json de lá com os provedores.
+// As chaves não saem deste computador: lá fica só um token por servidor, que só vale pelo túnel.
 import { EventEmitter } from 'node:events'
 import type { Armazenamento, HostInfo, RegistroHosts } from './ssh/hosts'
 import { ehErroDeAutenticacao, type ConexaoSsh } from './ssh/conexoes'
 import { TunelReverso } from './ssh/tunel'
 import { instalarPiRemoto, ligarPiParaOrca, sincronizarPiRemoto, sondarPi, temPi, type CanalRemoto, type SondagemPi } from './piRemoto'
+import { registrarMcp, tirarMcp, type RegistroMcp } from './mcpRemoto'
 import type { MinhaEntrada, ProvedorPi } from './pi'
 import type { InstalacaoPiPublica, PiRemotoPublico } from '../protocol'
 import { cortar, ehObjeto, textoDoErro } from './util'
@@ -21,7 +24,7 @@ const LINHAS = 14
 /** Um servidor visto há pouco não é olhado de novo a cada vez que o painel abre. */
 const REVERIFICAR_MS = 2 * 60_000
 
-type ConfigServidor = { levar?: boolean; porta?: number }
+type ConfigServidor = { levar?: boolean; ferramentas?: boolean; porta?: number }
 
 type Interno = {
   verificando: boolean
@@ -33,6 +36,10 @@ type Interno = {
   erroSincronizar?: string
   link?: string
   instalacao?: InstalacaoPiPublica
+  /** As ferramentas do ARGUS registradas nos agentes de lá, e por qual porta do túnel. */
+  mcp?: { porta: number; agentes: RegistroMcp[]; em: number }
+  /** Registrar de novo na próxima escrita (a pessoa mandou verificar). */
+  forcarMcp?: boolean
   erro?: string
 }
 
@@ -48,6 +55,8 @@ export type OpcoesPiServidores = {
   agentesDoOrca: (host: HostInfo) => Promise<string[] | null>
   /** A porta da ponte local (para onde o túnel leva). */
   portaPonte: () => number
+  /** O token das ferramentas do ARGUS (MCP) para os agentes daquele servidor. */
+  tokenMcp: (hostId: string) => string
   baixar?: (url: string) => Promise<string>
   /** O Pi acabou de ser instalado num servidor (para a notificação). */
   aoInstalar?: (host: HostInfo, versao: string, orcaVe: boolean | null) => void
@@ -94,6 +103,16 @@ export class PiNosServidores extends EventEmitter {
     return this.config[hostId]?.levar !== false
   }
 
+  /** As ferramentas do ARGUS para os agentes daquele servidor (ligadas por padrão). */
+  ferramentas(hostId: string): boolean {
+    return this.config[hostId]?.ferramentas !== false
+  }
+
+  /** O túnel serve às ferramentas e aos provedores do Pi: fica aberto se um dos dois precisa dele. */
+  private precisaTunel(hostId: string): boolean {
+    return this.ferramentas(hostId) || (this.levar(hostId) && temPi(this.internos.get(hostId)?.sondagem))
+  }
+
   private async salvar(): Promise<void> {
     await this.o.armazenamento.set(CHAVE_CONFIG, this.config).catch((erro) => this.o.log(`Pi (servidores): ${textoDoErro(erro)}`))
   }
@@ -104,11 +123,15 @@ export class PiNosServidores extends EventEmitter {
     if (ehObjeto(bruto)) {
       for (const [id, valor] of Object.entries(bruto)) {
         if (!ehObjeto(valor)) continue
-        this.config[id] = { ...(valor.levar === false ? { levar: false } : {}), ...(typeof valor.porta === 'number' ? { porta: valor.porta } : {}) }
+        this.config[id] = {
+          ...(valor.levar === false ? { levar: false } : {}),
+          ...(valor.ferramentas === false ? { ferramentas: false } : {}),
+          ...(typeof valor.porta === 'number' ? { porta: valor.porta } : {})
+        }
       }
     }
     for (const [id, cfg] of Object.entries(this.config)) {
-      if (cfg.levar === false || !cfg.porta || !this.o.hosts.obter(id)) continue
+      if ((cfg.levar === false && cfg.ferramentas === false) || !cfg.porta || !this.o.hosts.obter(id)) continue
       // A conexão (mantida) abre sozinha; o túnel e a lista de lá vêm quando ela abrir.
       void this.ligarTunel(id).catch((erro) => this.o.log(`Pi ${this.nome(id)}: ${textoDoErro(erro)}`))
     }
@@ -155,6 +178,8 @@ export class PiNosServidores extends EventEmitter {
       orcaVe: i?.orcaVe,
       semServidorOrca: i?.semServidorOrca ? true : undefined,
       levar: this.levar(h.id),
+      ferramentas: this.ferramentas(h.id),
+      mcp: i?.mcp ? { agentes: i.mcp.agentes.map((r) => ({ agente: r.agente, ok: r.ok, erro: r.erro })), em: i.mcp.em } : undefined,
       sincronizado: i?.sincronizado,
       erroSincronizar: i?.erroSincronizar,
       tunel: tunel && (tunel.ativo || tunel.erro) ? { ativo: tunel.ativo, porta: tunel.porta, erro: tunel.erro } : undefined,
@@ -211,20 +236,21 @@ export class PiNosServidores extends EventEmitter {
         i.erro = s.erro
         return
       }
-      if (temPi(s)) await this.comPi(hostId)
+      i.forcarMcp = true
+      await this.comServidor(hostId)
     } finally {
       i.verificando = false
       this.mudou()
     }
   }
 
-  /** O Pi está no servidor: túnel, lista de modelos de lá e o Orca de lá achando o `pi`. */
-  private async comPi(hostId: string): Promise<void> {
-    if (this.levar(hostId)) {
-      await this.ligarTunel(hostId).catch((erro) => this.o.log(`Pi ${this.nome(hostId)}: túnel: ${textoDoErro(erro)}`))
+  /** O servidor respondeu: túnel, ferramentas nos agentes de lá e, com o Pi lá, a lista de modelos. */
+  private async comServidor(hostId: string): Promise<void> {
+    if (this.precisaTunel(hostId)) {
+      await this.ligarTunel(hostId).catch((erro) => this.o.log(`${this.nome(hostId)}: túnel: ${textoDoErro(erro)}`))
     }
     await this.sincronizar(hostId)
-    await this.conferirOrca(hostId)
+    if (temPi(this.internos.get(hostId)?.sondagem)) await this.conferirOrca(hostId)
   }
 
   private tunel(hostId: string): TunelReverso {
@@ -295,25 +321,46 @@ export class PiNosServidores extends EventEmitter {
     const c = this.o.hosts.conexao(hostId)
     if (c.estado !== 'conectado') return
     const i = this.interno(hostId)
-    if (!temPi(i.sondagem)) {
+    if (!i.sondagem?.ok) {
       i.sondagem = await sondarPi(canalDe(c))
       i.verificadoEm = Date.now()
     }
     const s = i.sondagem
-    if (!s?.ok || !s.pastaPi || !temPi(s)) return this.mudou()
-    const levar = this.levar(hostId)
-    const porta = this.tuneis.get(hostId)?.estado
-    // Sem o túnel aberto não escreve: o endereço não levaria a lugar nenhum (o que já está lá fica).
-    if (levar && !(porta?.ativo && porta.porta)) return this.mudou()
-    const desejados = levar ? this.o.desejados(hostId, `http://127.0.0.1:${porta!.porta}`) : {}
-    const r = await sincronizarPiRemoto(canalDe(c), s.pastaPi, desejados, this.o.minha(hostId))
-    if (r.erro) {
-      i.erroSincronizar = r.erro
-      this.o.log(`Pi ${this.nome(hostId)}: ${r.erro}`)
-    } else {
-      i.erroSincronizar = undefined
-      i.sincronizado = levar ? { provedores: r.provedores, modelos: r.modelos, em: Date.now(), arquivo: r.arquivo } : undefined
-      if (r.mudou) this.o.log(`Pi ${this.nome(hostId)}: ${r.provedores} provedor(es), ${r.modelos} modelo(s) no servidor`)
+    if (!s?.ok) return this.mudou()
+    const tunel = this.tuneis.get(hostId)?.estado
+    const porta = tunel?.ativo ? tunel.porta : undefined
+
+    // As ferramentas do ARGUS nos agentes de lá: de novo quando a porta muda ou a pessoa verifica.
+    if (this.ferramentas(hostId)) {
+      if (porta && (i.forcarMcp || i.mcp?.porta !== porta)) {
+        i.forcarMcp = false
+        const agentes = await registrarMcp(canalDe(c), s, `http://127.0.0.1:${porta}/mcp`, this.o.tokenMcp(hostId))
+        i.mcp = { porta, agentes, em: Date.now() }
+        const ok = agentes.filter((r) => r.ok).map((r) => r.agente)
+        const falhas = agentes.filter((r) => !r.ok).map((r) => `${r.agente} (${r.erro ?? '?'})`)
+        this.o.log(`${this.nome(hostId)}: ferramentas do ARGUS para ${ok.join(', ') || 'nenhum agente'}${falhas.length ? `; falhou: ${falhas.join(', ')}` : ''}`)
+      }
+    } else if (i.mcp) {
+      await tirarMcp(canalDe(c), s)
+      i.mcp = undefined
+    }
+
+    // Os provedores no Pi de lá (só com o Pi instalado).
+    if (s.pastaPi && temPi(s)) {
+      const levar = this.levar(hostId)
+      // Sem o túnel aberto não escreve: o endereço não levaria a lugar nenhum (o que já está lá fica).
+      if (!levar || porta) {
+        const desejados = levar ? this.o.desejados(hostId, `http://127.0.0.1:${porta}`) : {}
+        const r = await sincronizarPiRemoto(canalDe(c), s.pastaPi, desejados, this.o.minha(hostId))
+        if (r.erro) {
+          i.erroSincronizar = r.erro
+          this.o.log(`Pi ${this.nome(hostId)}: ${r.erro}`)
+        } else {
+          i.erroSincronizar = undefined
+          i.sincronizado = levar ? { provedores: r.provedores, modelos: r.modelos, em: Date.now(), arquivo: r.arquivo } : undefined
+          if (r.mudou) this.o.log(`Pi ${this.nome(hostId)}: ${r.provedores} provedor(es), ${r.modelos} modelo(s) no servidor`)
+        }
+      }
     }
     this.mudou()
   }
@@ -393,7 +440,7 @@ export class PiNosServidores extends EventEmitter {
         if (r.ok) {
           atual.etapa = 'orca'
           this.mudou()
-          await this.comPi(hostId)
+          await this.comServidor(hostId)
           const s = i.sondagem
           Object.assign(atual, { rodando: false, ok: true, versao: s?.versao, comando: s?.pi ?? s?.gerenciado, orcaVe: i.orcaVe === true, fim: Date.now() })
           this.o.log(`Pi ${s?.versao ?? ''} instalado em ${h.nome}; o Orca de lá ${i.orcaVe ? 'já o lista' : 'ainda não o lista'}`)
@@ -429,14 +476,32 @@ export class PiNosServidores extends EventEmitter {
     this.config[hostId] = levar ? resto : { ...resto, levar: false }
     await this.salvar()
     const i = this.interno(hostId)
+    if (!levar) i.sincronizado = undefined
+    await this.depoisDeMudar(hostId)
+  }
+
+  /** Liga ou desliga as ferramentas do ARGUS para os agentes deste servidor. */
+  async definirFerramentas(hostId: string, ligadas: boolean): Promise<void> {
+    const { ferramentas: _f, ...resto } = this.config[hostId] ?? {}
+    this.config[hostId] = ligadas ? resto : { ...resto, ferramentas: false }
+    await this.salvar()
+    if (ligadas) this.interno(hostId).forcarMcp = true
+    await this.depoisDeMudar(hostId)
+  }
+
+  private async depoisDeMudar(hostId: string): Promise<void> {
     const c = this.o.hosts.conexao(hostId)
-    if (levar) {
-      if (c.estado === 'conectado' && temPi(i.sondagem)) await this.comPi(hostId)
-    } else {
-      await this.sincronizar(hostId)
+    if (c.estado === 'conectado' && this.internos.get(hostId)?.sondagem?.ok) {
+      if (this.precisaTunel(hostId)) await this.comServidor(hostId)
+      else {
+        // Primeiro tira o que está lá (precisa da conexão), depois fecha o túnel.
+        await this.sincronizar(hostId)
+        await this.tuneis.get(hostId)?.desligar()
+        this.tuneis.delete(hostId)
+      }
+    } else if (!this.precisaTunel(hostId)) {
       await this.tuneis.get(hostId)?.desligar()
       this.tuneis.delete(hostId)
-      i.sincronizado = undefined
     }
     this.mudou()
   }

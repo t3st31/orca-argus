@@ -30,9 +30,9 @@ import { CONTINUAR_SESSAO, PAPEIS } from './core/prompts'
 import { RegistroHosts, type HostInfo } from './core/ssh/hosts'
 import { aspasRemotas, ehErroDeAutenticacao } from './core/ssh/conexoes'
 import { copiar, executar, lerArquivo, listar } from './core/ssh/arquivos'
-import { erroDoServidor, ServidorMcp } from './core/mcp'
-import { criarFerramentas, INSTRUCOES_MCP, Trabalhos } from './core/ferramentas'
-import { PonteAnthropic, tokenDerivado, tokenDoServidor } from './core/ponteAnthropic'
+import { atenderMcp, erroDoServidor, ServidorMcp } from './core/mcp'
+import { criarFerramentas, instrucoesParaServidor, INSTRUCOES_MCP, Trabalhos, type DepsFerramentas } from './core/ferramentas'
+import { PonteAnthropic, tokenDerivado, tokenDoServidor, tokenMcpDoServidor } from './core/ponteAnthropic'
 import { envDoClaudeCode, type ConfigClaudeCode } from './core/lancamento'
 import { agentesInstalados, enviarAoAgente, estadoDoAgente, lerTerminal, type AgenteInstalado, type PonteOrca } from './core/orcaAgentes'
 import { cortar, ehObjeto, formatarBytes, textoDoErro } from './core/util'
@@ -316,7 +316,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return lista
   }
 
-  const ferramentas = criarFerramentas({
+  const depsFerramentas: DepsFerramentas = {
     hosts,
     orquestrador,
     provedores,
@@ -324,7 +324,8 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     ponte: ponteOrca,
     agentes,
     hostsLiberados: () => configGeral.ferramentasDeHosts
-  })
+  }
+  const ferramentas = criarFerramentas(depsFerramentas)
 
   const mcp = new ServidorMcp({
     porta: PORTA_MCP,
@@ -349,7 +350,20 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     log,
     tuneis: () => ({
       portas: piServidores?.portasAtivas() ?? [],
-      tokens: (provedorId) => (piServidores?.servidoresComTunel() ?? []).map((hostId) => tokenDoServidor(tokenPonte, hostId, provedorId))
+      tokens: (provedorId) => (piServidores?.servidoresComTunel() ?? []).map((hostId) => tokenDoServidor(tokenPonte, hostId, provedorId)),
+      mcp: {
+        servidorDoToken: (token) => (piServidores?.servidoresComTunel() ?? []).find((hostId) => tokenMcpDoServidor(tokenPonte, hostId) === token) ?? null,
+        atender: (req, res, hostId) => {
+          const chamador = { hostId, nome: hosts.obter(hostId)?.nome ?? hostId }
+          return atenderMcp(req, res, {
+            versao: VERSAO,
+            instrucoes: instrucoesParaServidor(chamador),
+            ferramentas: () => criarFerramentas(depsFerramentas, chamador),
+            log,
+            aoChamar: (nome) => mcp.contar(nome)
+          })
+        }
+      }
     })
   })
 
@@ -424,6 +438,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       return (await agentesInstalados(configGeral.cliOrca, ambiente)).map((a) => a.id)
     },
     portaPonte: () => ponte.estado.porta,
+    tokenMcp: (hostId) => tokenMcpDoServidor(tokenPonte, hostId),
     aoInstalar: (h, versao, orcaVe) => avisar(t('pr.notificacaoTitulo', { versao, host: h.nome }), orcaVe ? t('pr.notificacaoPronto') : t('pr.notificacaoAbrir'))
   })
   const servidoresPi = piServidores
@@ -799,6 +814,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   painel.handle('piRemoto.levar', async ({ hostId, levar }) => {
     exigir(typeof levar === 'boolean', 'levar')
     await servidoresPi.definirLevar(hostId, levar)
+    return servidoresPi.obter(hostId)
+  })
+  painel.handle('piRemoto.ferramentas', async ({ hostId, ligadas }) => {
+    exigir(typeof ligadas === 'boolean', 'ligadas')
+    await servidoresPi.definirFerramentas(hostId, ligadas)
     return servidoresPi.obter(hostId)
   })
 

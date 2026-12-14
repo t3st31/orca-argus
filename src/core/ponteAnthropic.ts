@@ -24,6 +24,11 @@ export function tokenDoServidor(token: string, hostId: string, provedorId: strin
   return tokenDerivado(token, `${provedorId}@${hostId}`)
 }
 
+/** O token das ferramentas do ARGUS (MCP) para os agentes de um servidor SSH. */
+export function tokenMcpDoServidor(token: string, hostId: string): string {
+  return tokenDerivado(token, `mcp@${hostId}`)
+}
+
 /** Cabeçalhos do cliente que não seguem para o provedor (conexão, autenticação, navegador). */
 const NAO_REPASSAR = new Set([
   'host',
@@ -268,7 +273,12 @@ export class PonteAnthropic {
        * Os túneis dos servidores SSH (o Pi de lá chega aqui por eles): a porta de cada um (a que vem
        * no Host) e os tokens daquele servidor para um provedor.
        */
-      tuneis?: () => { portas: number[]; tokens: (provedorId: string) => string[] }
+      tuneis?: () => {
+        portas: number[]
+        tokens: (provedorId: string) => string[]
+        /** As ferramentas do ARGUS para os agentes dos servidores: o servidor de um token e o atendimento. */
+        mcp?: { servidorDoToken: (token: string) => string | null; atender: (req: http.IncomingMessage, res: http.ServerResponse, hostId: string) => Promise<void> }
+      }
     }
   ) {
     this.estado = { ouvindo: false, porta: opcoes.porta, pedidos: 0 }
@@ -355,6 +365,13 @@ export class PonteAnthropic {
     const enviado = String(req.headers['x-api-key'] ?? '') || String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
     const url = req.url ?? ''
     const caminho = url.split('?')[0]
+    // As ferramentas do ARGUS para um agente num servidor SSH (chega pelo túnel daquele servidor).
+    if (caminho === '/mcp') {
+      const mcp = this.opcoes.tuneis?.().mcp
+      const hostId = enviado && mcp ? mcp.servidorDoToken(enviado) : null
+      if (!mcp || !hostId) return this.json(res, 401, { error: 'invalid ARGUS token' })
+      return mcp.atender(req, res, hostId)
+    }
     const repasse = /^\/([oa])\/([^/]+)\/v1\/([A-Za-z0-9_./-]+)$/.exec(caminho)
     if (repasse) {
       let id = ''

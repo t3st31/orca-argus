@@ -104,6 +104,10 @@ export type PiRemotoPublico = {
   semServidorOrca?: boolean
   /** Os provedores vão para este servidor (ligado por padrão). */
   levar: boolean
+  /** As ferramentas do ARGUS (MCP) para os agentes deste servidor (ligadas por padrão): eles enxergam os outros servidores. */
+  ferramentas: boolean
+  /** Em quais agentes de lá as ferramentas foram registradas. */
+  mcp?: { agentes: { agente: string; ok: boolean; erro?: string }[]; em: number }
   sincronizado?: { provedores: number; modelos: number; em: number; arquivo: string }
   erroSincronizar?: string
   tunel?: { ativo: boolean; porta?: number; erro?: string }
@@ -270,6 +274,7 @@ declare module 'orca' {
     'piRemoto.instalar': { input: { hostId: string }; output: PiRemotoPublico }
     'piRemoto.cancelar': { input: { hostId: string }; output: PiRemotoPublico }
     'piRemoto.levar': { input: { hostId: string; levar: boolean }; output: PiRemotoPublico }
+    'piRemoto.ferramentas': { input: { hostId: string; ligadas: boolean }; output: PiRemotoPublico }
 
     'contas.estado': { input: { atualizar?: boolean }; output: EstadoContasPublico }
     'contas.config': { input: { ligado?: boolean; retomar?: boolean }; output: EstadoContasPublico }

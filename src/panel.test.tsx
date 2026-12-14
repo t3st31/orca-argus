@@ -445,7 +445,7 @@ test('sem o Pi: o botão instala pelo instalador oficial, mostra o progresso, a 
 })
 
 test('servidores SSH: entrar com a senha uma vez, instalar o Pi lá, ver o progresso e os provedores chegando', async () => {
-  const base: PiRemotoPublico = paraJson({ hostId: 'orca:ssh-1', nome: 'Servidor do projeto', origem: 'orca' as const, acesso: 'sem-acesso' as const, erroAcesso: 'All configured authentication methods failed', orcaConectado: true, verificando: false, levar: true })
+  const base: PiRemotoPublico = paraJson({ hostId: 'orca:ssh-1', nome: 'Servidor do projeto', origem: 'orca' as const, acesso: 'sem-acesso' as const, erroAcesso: 'All configured authentication methods failed', orcaConectado: true, verificando: false, levar: true, ferramentas: true })
   let servidores: PiRemotoPublico[] = [base]
   const host = mockHost({
     requests: {
@@ -461,7 +461,8 @@ test('servidores SSH: entrar com a senha uma vez, instalar o Pi lá, ver o progr
       'piRemoto.instalar': () => servidores[0],
       'piRemoto.cancelar': () => servidores[0],
       'piRemoto.verificar': () => servidores[0],
-      'piRemoto.levar': (dados) => ({ ...servidores[0], levar: (dados as { levar: boolean }).levar })
+      'piRemoto.levar': (dados) => ({ ...servidores[0], levar: (dados as { levar: boolean }).levar }),
+      'piRemoto.ferramentas': (dados) => ({ ...servidores[0], ferramentas: (dados as { ligadas: boolean }).ligadas })
     }
   })
   const view = await mount(panel, { host, locale: 'pt-BR' })
@@ -482,6 +483,20 @@ test('servidores SSH: entrar com a senha uma vez, instalar o Pi lá, ver o progr
   await view.post('piRemoto.mudou', { hosts: servidores })
   assert.ok(view.find({ type: 'Callout', label: contem('Falta o Pi neste servidor') }), view.summary().join('\n'))
   assert.ok(view.find({ type: 'Badge', text: 'Sem o Pi' }))
+  // As ferramentas do ARGUS para os agentes daqui não dependem do Pi.
+  assert.ok(view.find({ type: 'Switch', label: 'Ferramentas do ARGUS para os agentes deste servidor' }), view.summary().join('\n'))
+  assert.ok(view.find({ text: 'Ligando as ferramentas a este computador…' }))
+  servidores = [
+    paraJson({
+      ...servidores[0],
+      tunel: { ativo: true, porta: 47616 },
+      mcp: { agentes: [{ agente: 'claude', ok: true }, { agente: 'codex', ok: true }, { agente: 'antigravity', ok: false, erro: 'not plain JSON' }], em: 2 }
+    })
+  ]
+  await view.post('piRemoto.mudou', { hosts: servidores })
+  assert.ok(view.find({ text: contem('Prontas em: Claude Code, Codex.') }), view.summary().join('\n'))
+  assert.ok(view.find({ text: 'Antigravity: não deu para registrar (not plain JSON)' }))
+  assert.ok(view.find({ type: 'Badge', text: 'Ferramentas lá' }))
   await view.press({ role: 'button', text: 'Instalar o Pi neste servidor' })
   assert.deepEqual(pedidos(host, 'piRemoto.instalar'), [{ hostId: 'orca:ssh-1' }])
 
@@ -532,6 +547,10 @@ test('servidores SSH: entrar com a senha uma vez, instalar o Pi lá, ver o progr
   await view.toggle({ label: 'Levar os provedores para este servidor' })
   assert.deepEqual(pedidos(host, 'piRemoto.levar'), [{ hostId: 'orca:ssh-1', levar: false }])
   assert.ok(view.find({ text: 'Os seus provedores não vão para este servidor.' }), view.summary().join('\n'))
+  // E as ferramentas.
+  await view.toggle({ label: 'Ferramentas do ARGUS para os agentes deste servidor' })
+  assert.deepEqual(pedidos(host, 'piRemoto.ferramentas'), [{ hostId: 'orca:ssh-1', ligadas: false }])
+  assert.ok(view.find({ text: 'Os agentes deste servidor não recebem as ferramentas do ARGUS.' }), view.summary().join('\n'))
 
   // Sem servidores: a seção explica o que é, em vez de sumir.
   await view.post('piRemoto.mudou', { hosts: [] })

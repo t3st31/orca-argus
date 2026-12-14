@@ -264,3 +264,19 @@ test('ponte: o /mcp de um servidor só com o token daquele servidor, e com as fe
     await ponte.parar()
   }
 })
+
+test('agente sem o comando no PATH, mas com a configuração lá (a cópia que o Orca roda): também recebe as ferramentas', async () => {
+  const s = lerSondagem(['ARGUS_OK=1', 'ARGUS_HOME=/home/deploy', 'ARGUS_CFG_codex=1', 'ARGUS_CFG_droid=1', ''].join('\n'))
+  assert.deepEqual(s.comandos, {})
+  assert.deepEqual(s.configs, { codex: true, droid: true })
+  const f = servidorFalso({})
+  const r = await registrarMcp(f.canal, s, URL_MCP, 'token-do-vps')
+  assert.deepEqual(r.map((x) => [x.agente, x.ok]), [
+    ['codex', true],
+    ['droid', true]
+  ])
+  assert.match(f.arquivos['/home/deploy/.codex/config.toml'], /^\[mcp_servers\.argus-orca\]$/m)
+  assert.deepEqual(JSON.parse(f.arquivos['/home/deploy/.factory/mcp.json']).mcpServers['argus-orca'], { type: 'http', url: URL_MCP, headers: CAB })
+  assert.equal(f.scripts.length, 0, 'sem o CLI do Claude, nada do Claude')
+  assert.equal(Object.keys(f.arquivos).length, 2, 'nenhum arquivo de agente que não existe lá')
+})

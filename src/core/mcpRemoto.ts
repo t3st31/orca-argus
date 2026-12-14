@@ -186,6 +186,8 @@ export async function registrarMcp(canal: CanalRemoto, s: SondagemPi, url: strin
   const cabecalhos = { Authorization: `Bearer ${token}` }
   const feitos: RegistroMcp[] = []
   const comandos = s.comandos ?? {}
+  const configs = s.configs ?? {}
+  // Claude Code: precisa do CLI (o registro vai por ele).
   if (comandos.claude) {
     const json = JSON.stringify({ type: 'http', url, headers: cabecalhos })
     try {
@@ -196,7 +198,8 @@ export async function registrarMcp(canal: CanalRemoto, s: SondagemPi, url: strin
       feitos.push({ agente: 'claude', ok: false, erro: textoDoErro(erro) })
     }
   }
-  if (comandos.codex) {
+  // Codex: o comando ou a pasta dele (o Orca copia o ~/.codex/config.toml para a cópia que ele roda).
+  if (comandos.codex || configs.codex) {
     const arquivo = `${s.codexHome || `${s.home ?? '~'}/.codex`}/config.toml`
     try {
       const m = mesclarCodex(await lerArquivoRemoto(canal, arquivo), blocoCodex(url, cabecalhos))
@@ -210,7 +213,7 @@ export async function registrarMcp(canal: CanalRemoto, s: SondagemPi, url: strin
     }
   }
   for (const d of destinosJson(s)) {
-    if (!comandos[d.agente]) continue
+    if (!comandos[d.agente] && !configs[d.agente]) continue
     try {
       const m = mesclarJsonMcp(await lerArquivoRemoto(canal, d.arquivo), d.caminho, d.entrada(url, cabecalhos))
       if (m.erro) feitos.push({ agente: d.agente, ok: false, arquivo: d.arquivo, erro: m.erro })

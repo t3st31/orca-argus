@@ -39,6 +39,11 @@ export type SondagemPi = {
   xdgConfig?: string
   /** Os agentes instalados lá (id → caminho do comando), para registrar as ferramentas do ARGUS. */
   comandos: Record<string, string>
+  /**
+   * Agentes com configuração lá, mesmo sem o comando no PATH (o Orca roda cópias próprias do Codex e
+   * de outros fora do PATH da pessoa): também recebem as ferramentas.
+   */
+  configs: Record<string, true>
   erro?: string
 }
 
@@ -96,6 +101,15 @@ export function scriptSondagem(): string {
     `if [ -f "$D/models.json" ]; then printf 'ARGUS_MODELS=1\\n'; fi`,
     `printf 'ARGUS_CODEXHOME=%s\\n' "$CH"`,
     `printf 'ARGUS_XDGCONFIG=%s\\n' "$XC"`,
+    // Os agentes com configuração na pasta da pessoa (mesmo sem o comando no PATH).
+    'XG=${XC:-$HOME/.config}',
+    `if [ -d "\${CH:-$HOME/.codex}" ]; then printf 'ARGUS_CFG_codex=1\\n'; fi`,
+    `if [ -f "$HOME/.gemini/settings.json" ]; then printf 'ARGUS_CFG_gemini=1\\n'; fi`,
+    `if [ -d "$HOME/.gemini/config" ] || [ -d "$HOME/.gemini/antigravity" ]; then printf 'ARGUS_CFG_antigravity=1\\n'; fi`,
+    `if [ -d "$XG/opencode" ]; then printf 'ARGUS_CFG_opencode=1\\n'; fi`,
+    `if [ -f "$HOME/.cursor/mcp.json" ]; then printf 'ARGUS_CFG_cursor=1\\n'; fi`,
+    `if [ -d "$HOME/.factory" ]; then printf 'ARGUS_CFG_droid=1\\n'; fi`,
+    `if [ -d "$XG/amp" ]; then printf 'ARGUS_CFG_amp=1\\n'; fi`,
     // Os agentes instalados (o comando de cada um no PATH de um terminal novo).
     ...Object.entries(COMANDOS_COM_MCP).map(
       ([id, comando]) => `A=$(PATH=$P; command -v ${comando} 2>/dev/null); case "$A" in /*) printf 'ARGUS_CMD_${id}=%s\\n' "$A" ;; esac`
@@ -116,7 +130,7 @@ function valorDe(saida: string, chave: string): string | undefined {
 }
 
 export function lerSondagem(saida: string, erro = ''): SondagemPi {
-  if (valorDe(saida, 'OK') !== '1') return { ok: false, temModels: false, comandos: {}, erro: (erro || saida).trim().slice(-400) || 'no answer' }
+  if (valorDe(saida, 'OK') !== '1') return { ok: false, temModels: false, comandos: {}, configs: {}, erro: (erro || saida).trim().slice(-400) || 'no answer' }
   const versao = valorDe(saida, 'PI_VERSION')
   return {
     ok: true,
@@ -135,7 +149,8 @@ export function lerSondagem(saida: string, erro = ''): SondagemPi {
       Object.keys(COMANDOS_COM_MCP)
         .map((id) => [id, valorDe(saida, `CMD_${id}`)] as const)
         .filter((par): par is readonly [string, string] => !!par[1])
-    )
+    ),
+    configs: Object.fromEntries(Object.keys(COMANDOS_COM_MCP).filter((id) => valorDe(saida, `CFG_${id}`) === '1').map((id) => [id, true] as const))
   }
 }
 
@@ -144,7 +159,7 @@ export async function sondarPi(canal: CanalRemoto): Promise<SondagemPi> {
     const r = await canal.exec('sh -s', { entrada: scriptSondagem(), timeoutMs: 90_000 })
     return lerSondagem(r.stdout, r.stderr)
   } catch (erro) {
-    return { ok: false, temModels: false, comandos: {}, erro: textoDoErro(erro) }
+    return { ok: false, temModels: false, comandos: {}, configs: {}, erro: textoDoErro(erro) }
   }
 }
 

@@ -38,7 +38,7 @@ import { agentesInstalados, enviarAoAgente, estadoDoAgente, lerTerminal, type Ag
 import { cortar, ehObjeto, formatarBytes, textoDoErro } from './core/util'
 import { definirIdioma, idiomaAtual, idiomaDoSistema, t } from './i18n'
 
-export const VERSAO = '1.0.0'
+export const VERSAO = '1.1.0'
 const portaDoAmbiente = (nome: string, padrao: number): number => {
   const v = Number(process.env[nome])
   return Number.isInteger(v) && v >= 0 && v < 65536 && process.env[nome] !== '' && process.env[nome] !== undefined ? v : padrao

@@ -7,7 +7,7 @@ import type { ConfigOrq, ContextoOrq, EstadoContasPublico, EstadoGeral, MissaoPu
 const CONFIG: ConfigOrq = { maxParalelo: 4, maxFrentes: 4, rodadasRevisao: 2, modeloPlanejador: '', modeloRevisor: '', modeloSintese: '', poolSubagentes: [], agentePadrao: 'claude', limiteAgenteMin: 60 }
 
 const ESTADO: EstadoGeral = {
-  versao: '1.0.0',
+  versao: '1.1.0',
   config: { keepaliveSegundos: 15, ferramentasDeHosts: true, cliOrca: '' },
   mcp: { ouvindo: true, porta: 47615, url: 'http://127.0.0.1:47615/mcp', chamadas: 3, ultimaFerramenta: 'argus_ask' },
   ponte: { ouvindo: true, porta: 47616 },

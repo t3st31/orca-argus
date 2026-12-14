@@ -1,6 +1,6 @@
 {
   "name": "orca-plugin-argus",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "ARGUS for Orca: orchestration, subagents, external providers and SSH hosts. Orca loads the TypeScript sources directly; this file only installs the type definitions used by `npm run typecheck`.",
   "license": "MIT",

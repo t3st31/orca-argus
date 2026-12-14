@@ -14,3 +14,5 @@ process.env.USERPROFILE = CASA_TESTE
 process.env.ORCA_USER_DATA_PATH = path.join(RAIZ_TESTE, 'orca')
 process.env.ARGUS_PORTA_MCP = '0'
 process.env.ARGUS_PORTA_PONTE = '0'
+// O models.json do Pi também: nunca o de verdade, mesmo com PI_CODING_AGENT_DIR definido no PC.
+process.env.PI_CODING_AGENT_DIR = path.join(CASA_TESTE, '.pi', 'agent')

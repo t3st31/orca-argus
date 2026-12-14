@@ -7,25 +7,33 @@ import type {
   ConfigGeral,
   ConfigOrq,
   ContextoOrq,
+  EstadoContasPublico,
   EstadoGeral,
+  EstadoPiPublico,
   HostPublico,
+  InstalacaoPiPublica,
   MissaoPublica,
   ProvedorPublico,
   TrabalhoPublico,
   WorkspacePublico
 } from './protocol'
-import { RegistroProvedores, PRESETS } from './core/provedores'
-import { listarModelos, testarProvedor } from './core/chat'
+import { modelosAtivos, RegistroProvedores, PRESETS } from './core/provedores'
+import { listarModelosComDetalhes, testarProvedor } from './core/chat'
+import { caminhoDoIcone, marcaDoProvedor } from './icones'
+import { pastaDoPi, PREFIXO_PI, provedoresParaPi, sincronizarPi, type EstadoPi } from './core/pi'
+import { instalarPi, type ResultadoInstalarPi } from './core/instalarPi'
+import { agenteDeConta, limiteNoTerminal, TrocaDeContas, type AgenteConta } from './core/contas'
+import { rodarOrca } from './core/orcaCli'
 import { Orquestrador, type Missao } from './core/orquestrador'
-import { PAPEIS } from './core/prompts'
+import { CONTINUAR_SESSAO, PAPEIS } from './core/prompts'
 import { RegistroHosts, type HostInfo } from './core/ssh/hosts'
-import { aspasRemotas } from './core/ssh/conexoes'
+import { aspasRemotas, ehErroDeAutenticacao } from './core/ssh/conexoes'
 import { copiar, executar, lerArquivo, listar } from './core/ssh/arquivos'
 import { erroDoServidor, ServidorMcp } from './core/mcp'
 import { criarFerramentas, INSTRUCOES_MCP, Trabalhos } from './core/ferramentas'
-import { PonteAnthropic } from './core/ponteAnthropic'
+import { PonteAnthropic, tokenDerivado } from './core/ponteAnthropic'
 import { envDoClaudeCode, type ConfigClaudeCode } from './core/lancamento'
-import { agentesInstalados, type AgenteInstalado, type PonteOrca } from './core/orcaAgentes'
+import { agentesInstalados, enviarAoAgente, estadoDoAgente, lerTerminal, type AgenteInstalado, type PonteOrca } from './core/orcaAgentes'
 import { cortar, ehObjeto, formatarBytes, textoDoErro } from './core/util'
 import { definirIdioma, idiomaAtual, idiomaDoSistema, t } from './i18n'
 
@@ -57,6 +65,8 @@ type Instancia = {
   hosts: RegistroHosts
   trabalhos: Trabalhos
   timers: ReturnType<typeof setInterval>[]
+  /** Cancela a instalação do Pi que estiver rodando. */
+  pararInstalacao?: () => void
 }
 let instancia: Instancia | null = null
 
@@ -126,7 +136,14 @@ function missaoPublica(m: Missao, saidaMax = 60_000, sinteseMax = 64_000): Missa
   }
 }
 
+/** Quantos modelos vão ao painel (a busca do editor de modelos corre sobre eles). */
+const MODELOS_NO_PAINEL = 3000
+
 function provedorPublico(p: ReturnType<RegistroProvedores['listar']>[number]): ProvedorPublico {
+  const modelos = p.modelos.slice(0, MODELOS_NO_PAINEL)
+  const ativos = modelosAtivos(p)
+  const detalhes: ProvedorPublico['detalhes'] = {}
+  for (const m of modelos) if (p.detalhes?.[m]) detalhes[m] = p.detalhes[m]
   return {
     id: p.id,
     presetId: p.presetId,
@@ -134,11 +151,18 @@ function provedorPublico(p: ReturnType<RegistroProvedores['listar']>[number]): P
     protocolo: p.protocolo,
     baseUrl: p.baseUrl,
     anthropicBaseUrl: p.anthropicBaseUrl,
-    modelos: p.modelos.slice(0, 500),
+    // Os ativos e os manuais sempre vão, mesmo além do corte.
+    modelos: [...new Set([...modelos, ...ativos, ...(p.modelosManuais ?? [])])],
+    totalModelos: p.modelos.length,
+    modelosAtivos: ativos,
+    modelosManuais: p.modelosManuais ?? [],
+    detalhes,
     modeloPadrao: p.modeloPadrao,
     ativo: p.ativo,
     temChave: p.temChave,
     padrao: p.padrao,
+    icone: caminhoDoIcone(p.icone),
+    noOrca: p.noOrca !== false,
     teste: p.teste
   }
 }
@@ -235,6 +259,32 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     void orca.host.call('notifications.show', { title: titulo, body: corpo }).catch(() => undefined)
   }
 
+  // ---------- contas do Claude Code e do Codex: troca quando uma bate o limite ----------
+
+  const contas = new TrocaDeContas({
+    listar: () => rodarOrca(['account', 'list'], { preferido: configGeral.cliOrca, timeoutMs: 30_000 }),
+    selecionar: (agente, conta) => rodarOrca(['account', 'select', '--agent', agente, '--account', conta], { preferido: configGeral.cliOrca, timeoutMs: 30_000 }),
+    armazenamento,
+    log,
+    avisar,
+    aoMudar: () => postarContas()
+  })
+  await contas.carregar().catch((erro) => log(`contas: ${textoDoErro(erro)}`))
+  const postarContas = limitador(800, () => {
+    void contas
+      .estado()
+      .then((estado: EstadoContasPublico) => painel.post('contas.mudou', { estado }))
+      .catch(() => undefined)
+  })
+  /** A mensagem de limite no fim de um terminal de agente: marca a conta e troca (contas.ts). */
+  const limiteDoTerminal = async (agenteBruto: string, terminalId: string, saida: string) => {
+    const agente = agenteDeConta(agenteBruto)
+    if (!agente) return null
+    const mensagem = limiteNoTerminal(saida, Date.now())
+    if (!mensagem) return null
+    return contas.aoLimite(agente, mensagem, terminalId)
+  }
+
   const orquestrador = new Orquestrador({
     provedores,
     armazenamento,
@@ -242,6 +292,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     config: () => configOrq,
     ponte: ponteOrca,
     avisar,
+    limiteDeConta: ({ agente, terminalId, saida }) => limiteDoTerminal(agente, terminalId, saida),
     diffRemoto: async (hostId, caminho) => {
       const id = `orca:${hostId.replace(/^ssh:/, '')}`
       const c = hosts.conexao(id)
@@ -291,12 +342,60 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   instancia = { mcp, ponte, hosts, trabalhos, timers: [] }
 
+  // ---------- os provedores na lista de modelos do Orca (pelo agente Pi) ----------
+
+  let estadoPi: EstadoPi = { arquivo: `${pastaDoPi()}${process.platform === 'win32' ? '\\' : '/'}models.json`, existe: false, provedores: 0, modelos: 0, mudou: false, em: 0 }
+  let piInstalado: boolean | null = null
+  /** O botão "Instalar o Pi": a instalação que roda ou a última que terminou. */
+  let instalacaoPi: InstalacaoPiPublica | undefined
+  let cancelarPi: AbortController | null = null
+  /** Entradas "argus-orca-*" deste plugin: o token é o nosso, ou apontam para a ponte que este plugin ouve. */
+  const minhaEntrada = (chave: string, entrada: unknown): boolean => {
+    if (!ehObjeto(entrada)) return false
+    if (entrada.apiKey === tokenDerivado(tokenPonte, chave.slice(PREFIXO_PI.length))) return true
+    return ponte.estado.ouvindo && typeof entrada.baseUrl === 'string' && entrada.baseUrl.startsWith(`${ponte.endereco}/`)
+  }
+  let sincronizandoPi = false
+  let repetirPi = false
+  const sincronizarOrca = async (): Promise<EstadoPi> => {
+    if (sincronizandoPi) {
+      repetirPi = true
+      return estadoPi
+    }
+    sincronizandoPi = true
+    try {
+      do {
+        repetirPi = false
+        const desejados = provedoresParaPi(provedores.listar(), { ponte: ponte.endereco, token: (id) => tokenDerivado(tokenPonte, id) })
+        estadoPi = await sincronizarPi(desejados, { minha: minhaEntrada, criarPasta: piInstalado === true })
+        if (estadoPi.erro) log(`Pi: ${estadoPi.erro}`)
+        else if (estadoPi.mudou) log(`Pi: ${estadoPi.provedores} provedor(es), ${estadoPi.modelos} modelo(s) na lista do Orca`)
+      } while (repetirPi)
+    } finally {
+      sincronizandoPi = false
+    }
+    postarGeral()
+    return estadoPi
+  }
+  const agendarPi = limitador(1200, () => void sincronizarOrca())
+  const postarProvedores = limitador(400, () => painel.post('provedores.mudou', { provedores: provedores.listar().map(provedorPublico) }))
+  provedores.aoMudar = () => {
+    agendarPi()
+    postarProvedores()
+  }
+  const estadoPiPublico = (): EstadoPiPublico => ({
+    ...estadoPi,
+    instalado: piInstalado,
+    ...(instalacaoPi ? { instalacao: { ...instalacaoPi, linhas: [...instalacaoPi.linhas] } } : {})
+  })
+
   // ---------- eventos para os painéis ----------
 
   const estadoGeral = (): EstadoGeral => {
     const avisos: string[] = []
     if (!mcp.estado.ouvindo) avisos.push(t('geral.avisoMcp', { erro: erroDoServidor(mcp.estado) ?? '' }))
     if (claudeCode && !ponte.estado.ouvindo) avisos.push(t('geral.avisoPonte', { erro: erroDoServidor(ponte.estado) ?? '' }))
+    if (estadoPi.erro) avisos.push(t('geral.avisoPi', { erro: estadoPi.erro }))
     return {
       versao: VERSAO,
       config: configGeral,
@@ -306,6 +405,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       hosts: hosts.listar().length,
       missoesRodando: orquestrador.listar().filter((m) => !['concluida', 'falhou', 'cancelada'].includes(m.estado)).length,
       claudeCode,
+      pi: estadoPiPublico(),
       avisos
     }
   }
@@ -391,6 +491,9 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 
   orca.hooks.on('agent.launch.before', async (evento, next) => {
+    // Qual conta este terminal usa: se ele bater o limite depois, é essa que fica marcada.
+    const agenteConta = agenteDeConta(evento.agent)
+    if (agenteConta && evento.terminalId) contas.registrarLancamento(agenteConta, evento.terminalId)
     if (!claudeCode || !/^claude\b/i.test(evento.agent)) return next(evento)
     let hostId: string | null | undefined = null
     if (evento.workspaceId) {
@@ -409,7 +512,63 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return next({ ...evento, env: { ...evento.env, ...r.env } })
   })
 
-  orca.events.on('agent.status.changed', (p) => orquestrador.aoStatusAgente({ terminalId: p.terminalId, state: p.state }))
+  // Um agente parou (fora das missões, que olham o próprio terminal): a mensagem de limite da conta
+  // no fim do terminal troca a conta e, com "retomar" ligado, abre a mesma sessão na conta nova.
+  const olhando = new Map<string, ReturnType<typeof setTimeout>>()
+  const retomarNaContaNova = async (dados: { workspaceId: string; agente: AgenteConta; sessionId: string; terminalId: string; para: string }): Promise<void> => {
+    const nome = dados.agente === 'claude' ? 'Claude Code' : 'Codex'
+    try {
+      await orca.host.call('terminal.close', { terminalId: dados.terminalId })
+    } catch {
+      // Terminal de outro workspace (o Orca só deixa fechar os do workspace em foco): a pessoa retoma.
+      avisar(t('contas.retomarTitulo', { agente: nome }), t('contas.retomarManual', { agente: nome, para: dados.para }))
+      return
+    }
+    try {
+      const r = await orca.host.call('agent.resume', { workspaceId: dados.workspaceId, agent: dados.agente, sessionId: dados.sessionId })
+      if (!r.started) throw new Error(t('contas.sessaoAberta'))
+      // O agente abre a sessão antes de aceitar texto: espera ele parar de carregar.
+      const fim = Date.now() + 90_000
+      await new Promise((res) => setTimeout(res, 5000))
+      while (Date.now() < fim) {
+        const estado = await estadoDoAgente(ponteOrca, dados.workspaceId, r.terminalId)
+        if (estado && estado !== 'working') break
+        await new Promise((res) => setTimeout(res, 3000))
+      }
+      await enviarAoAgente(ponteOrca, r.terminalId, CONTINUAR_SESSAO)
+      log(`contas: ${nome} retomado na conta ${dados.para}`)
+      avisar(t('contas.retomadoTitulo', { agente: nome }), t('contas.retomadoTexto', { para: dados.para }))
+    } catch (erro) {
+      avisar(t('contas.retomarTitulo', { agente: nome }), `${t('contas.retomarManual', { agente: nome, para: dados.para })} (${textoDoErro(erro)})`)
+    }
+  }
+  const olharTerminal = async (p: { workspaceId: string | null; terminalId?: string; sessionId?: string }): Promise<void> => {
+    if (!p.terminalId || orquestrador.temTerminal(p.terminalId)) return
+    const lista = await orca.host.call('agents.list', p.workspaceId ? { workspaceId: p.workspaceId } : undefined).catch(() => null)
+    const agente = lista?.agents.find((a) => a.terminalId === p.terminalId)
+    if (!agente || !agenteDeConta(agente.agent)) return
+    const saida = await lerTerminal(ponteOrca, p.terminalId, 120).catch(() => '')
+    const r = await limiteDoTerminal(agente.agent ?? '', p.terminalId, saida)
+    if (!r?.trocou || !contas.config.retomar) return
+    const sessao = agente.sessionId ?? p.sessionId
+    const workspaceId = p.workspaceId
+    if (!sessao || !workspaceId) return
+    await retomarNaContaNova({ workspaceId, agente: agenteDeConta(agente.agent) as AgenteConta, sessionId: sessao, terminalId: p.terminalId, para: r.para ?? '' })
+  }
+  orca.events.on('agent.status.changed', (p) => {
+    orquestrador.aoStatusAgente({ terminalId: p.terminalId, state: p.state })
+    const terminalId = p.terminalId
+    if (!terminalId || p.state === 'working') return
+    // Vários avisos seguidos do mesmo terminal: olha uma vez só, depois que ele assenta.
+    clearTimeout(olhando.get(terminalId))
+    olhando.set(
+      terminalId,
+      setTimeout(() => {
+        olhando.delete(terminalId)
+        void olharTerminal({ workspaceId: p.workspaceId, terminalId, sessionId: p.sessionId }).catch((erro) => log(`contas: ${textoDoErro(erro)}`))
+      }, 2500)
+    )
+  })
   orca.events.on('workspace.created', () => void atualizarWorkspaces())
   orca.events.on('workspace.removed', () => void atualizarWorkspaces())
 
@@ -452,17 +611,23 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     return configGeral
   })
 
+  const publicoDe = (id: string): ProvedorPublico => provedorPublico(provedores.listar().find((x) => x.id === id)!)
+
   painel.handle('provedores.listar', () => ({
-    presets: PRESETS.map((p) => ({
-      id: p.id,
-      nome: p.nome,
-      protocolo: p.protocolo,
-      baseUrl: p.baseUrl,
-      precisaChave: p.precisaChave,
-      site: p.site,
-      local: p.local,
-      anthropic: !!p.anthropicBaseUrl || p.protocolo === 'anthropic'
-    })),
+    presets: PRESETS.map((p) => {
+      const marca = p.id.startsWith('custom-') ? null : marcaDoProvedor({ presetId: p.id, nome: p.nome, baseUrl: p.baseUrl })
+      return {
+        id: p.id,
+        nome: p.nome,
+        protocolo: p.protocolo,
+        baseUrl: p.baseUrl,
+        precisaChave: p.precisaChave,
+        site: p.site,
+        local: p.local,
+        anthropic: !!p.anthropicBaseUrl || p.protocolo === 'anthropic',
+        icone: marca ? caminhoDoIcone(`marca:${marca}`) : ''
+      }
+    }),
     provedores: provedores.listar().map(provedorPublico),
     claudeCode
   }))
@@ -474,7 +639,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     try {
       const pronto = provedores.pronto(p.id)
       const r = await testarProvedor(pronto, undefined, ctx.signal)
-      if (r.modelos?.length) await provedores.atualizar(p.id, { modelos: [...new Set([...p.modelos, ...r.modelos])] })
+      if (r.modelos?.length) await provedores.atualizar(p.id, { modelos: [...new Set([...p.modelos, ...r.modelos])], detalhes: r.detalhes })
       if (!p.modeloPadrao && r.ok && r.modeloUsado) await provedores.atualizar(p.id, { modeloPadrao: r.modeloUsado })
       await provedores.atualizar(p.id, { teste: { ok: r.ok, em: Date.now(), detalhe: r.detalhe, latenciaMs: r.latenciaMs } })
       teste = { ok: r.ok, detalhe: r.detalhe, latenciaMs: r.latenciaMs }
@@ -482,14 +647,92 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       teste = { ok: false, detalhe: textoDoErro(erro) }
     }
     postarGeral()
-    const final = provedores.listar().find((x) => x.id === p.id)!
-    return { provedor: provedorPublico(final), teste }
+    return { provedor: publicoDe(p.id), teste }
   })
 
   painel.handle('provedores.atualizar', async ({ id, ...mudancas }) => {
     await provedores.atualizar(id, mudancas)
     postarGeral()
-    return provedorPublico(provedores.listar().find((x) => x.id === id)!)
+    return publicoDe(id)
+  })
+
+  painel.handle('provedores.ativos', async ({ id, ativos }) => {
+    exigir(Array.isArray(ativos), 'ativos')
+    await provedores.definirAtivos(id, ativos)
+    return publicoDe(id)
+  })
+  painel.handle('provedores.adicionarModelo', async ({ id, modelo }) => {
+    await provedores.adicionarModelo(id, modelo)
+    return publicoDe(id)
+  })
+  painel.handle('provedores.removerModelo', async ({ id, modelo }) => {
+    await provedores.removerModelo(id, modelo)
+    return publicoDe(id)
+  })
+  painel.handle('provedores.icone', async ({ id }) => {
+    await provedores.trocarIcone(id)
+    return publicoDe(id)
+  })
+  painel.handle('pi.sincronizar', async () => {
+    if (piInstalado === null) {
+      agentesCache = null
+      piInstalado = await agentes()
+        .then((l) => l.some((a) => a.id === 'pi'))
+        .catch(() => null)
+    }
+    await sincronizarOrca()
+    return estadoPiPublico()
+  })
+
+  // "Instalar o Pi": o instalador oficial do pi.dev, sem perguntas, com o progresso no painel.
+  const LINHAS_DA_INSTALACAO = 14
+  painel.handle('pi.instalar', async () => {
+    if (instalacaoPi?.rodando) return estadoPiPublico()
+    const controle = new AbortController()
+    cancelarPi = controle
+    instancia!.pararInstalacao = () => controle.abort()
+    const atual: InstalacaoPiPublica = { rodando: true, etapa: 'baixar', linhas: [], inicio: Date.now() }
+    instalacaoPi = atual
+    log('Pi: instalando pelo instalador oficial (pi.dev)')
+    postarGeral()
+    void (async () => {
+      const r: ResultadoInstalarPi = await instalarPi({
+        sinal: controle.signal,
+        aoProgresso: (p) => {
+          atual.etapa = p.etapa
+          if (p.linha) {
+            atual.linhas.push(cortar(p.linha, 300))
+            if (atual.linhas.length > LINHAS_DA_INSTALACAO) atual.linhas.splice(0, atual.linhas.length - LINHAS_DA_INSTALACAO)
+          }
+          postarGeral()
+        }
+      }).catch((erro): ResultadoInstalarPi => ({ ok: false, falha: 'saida', erro: textoDoErro(erro), ultimas: [] }))
+      if (r.ok) {
+        atual.etapa = 'orca'
+        postarGeral()
+        // O Pi responde: a lista de modelos do Orca já pode ser escrita, e o Orca é consultado de novo.
+        piInstalado = true
+        await sincronizarOrca().catch((erro) => log(`Pi: ${textoDoErro(erro)}`))
+        agentesCache = null
+        const orcaVe = await agentes()
+          .then((lista) => lista.some((a) => a.id === 'pi'))
+          .catch(() => false)
+        Object.assign(atual, { rodando: false, ok: true, versao: r.versao, comando: r.comando, orcaVe, fim: Date.now() })
+        log(`Pi ${r.versao ?? ''} instalado (${r.comando ?? '?'}); o Orca ${orcaVe ? 'já o lista' : 'ainda não o lista'}`)
+        avisar(t('pi.notificacaoTitulo', { versao: r.versao ?? '' }), orcaVe ? t('pi.notificacaoPronto') : t('pi.notificacaoAbrir'))
+      } else {
+        Object.assign(atual, { rodando: false, ok: false, falha: r.falha ?? 'saida', ...(r.erro ? { detalhe: cortar(r.erro, 600) } : {}), fim: Date.now() })
+        if (r.ultimas.length) atual.linhas = r.ultimas.slice(-LINHAS_DA_INSTALACAO).map((l) => cortar(l, 300))
+        log(`Pi: a instalação parou (${r.falha ?? '?'}): ${r.erro ?? ''}`)
+      }
+      if (cancelarPi === controle) cancelarPi = null
+      postarGeral()
+    })()
+    return estadoPiPublico()
+  })
+  painel.handle('pi.cancelarInstalacao', async () => {
+    cancelarPi?.abort()
+    return estadoPiPublico()
   })
 
   painel.handle('provedores.remover', async ({ id }) => {
@@ -508,10 +751,10 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   })
 
   painel.handle('provedores.modelos', async ({ id }, ctx) => {
-    const modelos = await listarModelos(provedores.pronto(id), ctx.signal)
+    const { modelos, detalhes } = await listarModelosComDetalhes(provedores.pronto(id), ctx.signal)
     if (!modelos.length) throw new Error(t('provedor.semListaModelos'))
     const p = provedores.obter(id)!
-    await provedores.atualizar(id, { modelos, ...(p.modeloPadrao ? {} : { modeloPadrao: modelos[0] }) })
+    await provedores.atualizar(id, { modelos, detalhes, ...(p.modeloPadrao ? {} : { modeloPadrao: modelos[0] }) })
     return { modelos }
   })
 
@@ -519,7 +762,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     const r = await testarProvedor(provedores.pronto(id), modelo, ctx.signal)
     if (r.modelos?.length) {
       const p = provedores.obter(id)!
-      await provedores.atualizar(id, { modelos: [...new Set([...p.modelos, ...r.modelos])] })
+      await provedores.atualizar(id, { modelos: [...new Set([...p.modelos, ...r.modelos])], detalhes: r.detalhes })
     }
     await provedores.atualizar(id, { teste: { ok: r.ok, em: Date.now(), detalhe: r.detalhe, latenciaMs: r.latenciaMs } })
     return { ok: r.ok, detalhe: r.detalhe, latenciaMs: r.latenciaMs, modeloUsado: r.modeloUsado }
@@ -559,10 +802,11 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
       erroOrca = erroOrca ?? textoDoErro(erro)
       return [] as AgenteInstalado[]
     })
+    // Só os modelos ativos de cada provedor (o Select do Orca aceita até 500 opções).
     const rotas = provedores
       .listar()
       .filter((p) => p.ativo)
-      .flatMap((p) => [...new Set([p.modeloPadrao, ...p.modelos].filter(Boolean) as string[])].slice(0, 120).map((m) => ({ valor: `${p.id}/${m}`, rotulo: `${p.nome} · ${m}` })))
+      .flatMap((p) => modelosAtivos(p).slice(0, 120).map((m) => ({ valor: `${p.id}/${m}`, rotulo: `${p.nome} · ${m}` })))
       .slice(0, 480)
     return { workspaces, focado, agentes: lista, papeis: PAPEIS.map((p) => ({ id: p.id, nome: p.nome })), config: configOrq, rotas, erroOrca }
   })
@@ -599,7 +843,31 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (atualizar) await hosts.atualizar()
     return { hosts: hosts.listar().map(hostPublico), orcaLido: hosts.fonteOrca.ok, motivoOrca: hosts.fonteOrca.motivo }
   })
-  painel.handle('hosts.conectar', async ({ id }) => hostPublico(await hosts.conectar(id)))
+  painel.handle('hosts.conectar', async ({ id, senha }) => {
+    try {
+      return hostPublico(await hosts.conectar(id, senha ? { senha } : undefined))
+    } catch (erro) {
+      // O texto do ssh2 ("All configured authentication methods failed") não diz o que fazer.
+      if (ehErroDeAutenticacao(erro)) throw new Error(senha ? t('hosts.senhaRecusada') : t('hosts.semAcessoChave'))
+      throw erro
+    }
+  })
+
+  painel.handle('contas.estado', async ({ atualizar }) => contas.estado(atualizar === true))
+  painel.handle('contas.config', async (mudancas) => {
+    await contas.configurar(mudancas)
+    return contas.estado()
+  })
+  painel.handle('contas.usar', async ({ agente, conta }) => {
+    exigir(agente === 'claude' || agente === 'codex', 'agente')
+    await contas.usar(agente, conta)
+    return contas.estado(true)
+  })
+  painel.handle('contas.liberar', async ({ agente, conta }) => {
+    exigir(agente === 'claude' || agente === 'codex', 'agente')
+    await contas.liberar(agente, conta)
+    return contas.estado()
+  })
   painel.handle('hosts.desconectar', ({ id }) => {
     hosts.desconectar(id)
     return null
@@ -689,11 +957,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     marcarPronto()
   }
   void atualizarWorkspaces()
+  // A lista de modelos do Orca: já escreve o que tem e, quando souber se o Pi está instalado, de novo.
+  void sincronizarOrca().catch((erro) => log(`Pi: ${textoDoErro(erro)}`))
+  void agentes()
+    .then((lista) => {
+      piInstalado = lista.some((a) => a.id === 'pi')
+      return sincronizarOrca()
+    })
+    .catch(() => undefined)
+  const verificarContas = (): void => {
+    if (contas.config.ligado) void contas.verificar().catch((erro) => log(`contas: ${textoDoErro(erro)}`))
+  }
   instancia.timers.push(
     setInterval(() => hosts.limparOciosas(), 60_000),
     setInterval(() => void atualizarWorkspaces(), 60_000),
     // O Orca pode conectar/desconectar os hosts dele: relê a cada 2 min.
-    setInterval(() => void hosts.atualizar().catch(() => undefined), 120_000)
+    setInterval(() => void hosts.atualizar().catch(() => undefined), 120_000),
+    // O uso das contas (o Orca mede): a cada 3 min, e logo depois de abrir.
+    setInterval(verificarContas, 3 * 60_000),
+    setTimeout(verificarContas, 20_000)
   )
   void atualizarBarra()
   log(`ARGUS ${VERSAO} ativo (MCP ${mcp.estado.ouvindo ? mcp.url : mcp.estado.erro}; ponte ${ponte.estado.ouvindo ? 'ok' : ponte.estado.erro})`)
@@ -704,6 +986,7 @@ export async function deactivate(): Promise<void> {
   instancia = null
   if (!i) return
   for (const timer of i.timers) clearInterval(timer)
+  i.pararInstalacao?.()
   i.trabalhos.cancelarTodos()
   i.hosts.fecharTudo()
   await Promise.all([i.mcp.parar(), i.ponte.parar()])

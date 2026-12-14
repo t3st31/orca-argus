@@ -4,6 +4,7 @@
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   Card,
@@ -66,6 +67,8 @@ const senhaSudo = atom('')
 const keepaliveServidor = atom(false)
 const passos = atom<Record<string, PassoPublico[]>>({})
 const resultados = atom<Record<string, ResultadoSemSenha>>({})
+/** Erro do último Conectar / Só conectar de cada host, mostrado no próprio cartão. */
+const errosHost = atom<Record<string, string>>({})
 
 const novoHost = atom({ nome: '', host: '', porta: '22', usuario: '' })
 const ligacao = atom({ origem: '', destino: '' })
@@ -290,7 +293,38 @@ function ListaDePassos({ itens }: { itens: PassoPublico[] }) {
 
 // ---------- hosts ----------
 
+function definirErroHost(id: string, texto: string | null): void {
+  update(errosHost, (e) => {
+    const copia = { ...e }
+    if (texto) copia[id] = texto
+    else delete copia[id]
+    return copia
+  })
+}
+
+/** Conectar (só por chave) ou "Só conectar" (com a senha digitada, guardada só na memória do worker). */
+async function conectarHost(id: string, comSenha: boolean): Promise<void> {
+  const chave = comSenha ? `ss:${id}` : `con:${id}`
+  update(ocupado, (o) => ({ ...o, [chave]: true }))
+  definirErroHost(id, null)
+  try {
+    await pedir('hosts.conectar', comSenha ? { id, senha: read(senha) } : { id }, { timeoutMs: 60_000 })
+  } catch (e) {
+    definirErroHost(id, (e as Error)?.message || String(e))
+  } finally {
+    if (comSenha) {
+      set(senha, '')
+      set(senhaSudo, '')
+    }
+    update(ocupado, (o) => ({ ...o, [chave]: false }))
+  }
+  await carregarHosts().catch(() => undefined)
+}
+
 async function configurarSemSenha(id: string): Promise<void> {
+  definirErroHost(id, null)
+  // O formulário pode ter aberto sozinho (host pedindo senha): fica aberto para mostrar o resultado.
+  set(formAberto, id)
   await acao(`ss:${id}`, async () => {
     update(passos, (p) => ({ ...p, [id]: [] }))
     update(resultados, (r) => {
@@ -314,20 +348,27 @@ async function configurarSemSenha(id: string): Promise<void> {
   })
 }
 
-function FormSemSenha({ h }: { h: HostPublico }) {
+function FormSemSenha({ h, pedindo }: { h: HostPublico; pedindo: boolean }) {
   const rodando = estaOcupado(`ss:${h.id}`)
   const r = read(resultados)[h.id]
+  const temSenha = read(senha).length > 0
   return (
-    <Stack gap="sm">
+    <Box border={pedindo ? 'warning' : true} radius="md" padding="sm" gap="sm">
+      <Text size="sm" weight="semibold">
+        {pedindo ? t('h.formTitulo', { usuario: h.usuario ?? '' }) : t('h.semSenhaBotao')}
+      </Text>
       <Text size="sm" muted>
         {t('h.ssExplica')}
       </Text>
       <Input label={t('h.ssSenha')} type="password" value={read(senha)} disabled={rodando} onChange={(v) => set(senha, v)} onSubmit={() => void configurarSemSenha(h.id)} />
       <Checkbox label={t('h.ssKeepalive')} description={t('h.ssKeepaliveDescricao')} checked={read(keepaliveServidor)} disabled={rodando} onChange={(v) => set(keepaliveServidor, v)} />
       {read(keepaliveServidor) && <Input label={t('h.ssSudo')} type="password" value={read(senhaSudo)} disabled={rodando} onChange={(v) => set(senhaSudo, v)} />}
-      <Row gap="sm" align="center">
-        <Button tone="accent" icon="check" disabled={rodando} onPress={() => void configurarSemSenha(h.id)}>
+      <Row gap="sm" align="center" wrap>
+        <Button tone="accent" variant="solid" icon="check" disabled={rodando} onPress={() => void configurarSemSenha(h.id)}>
           {rodando ? t('h.ssRodando') : t('h.ssBotao')}
+        </Button>
+        <Button variant="outline" icon="play" disabled={rodando || !temSenha} tooltip={t('h.soConectarDica')} onPress={() => void conectarHost(h.id, true)}>
+          {t('h.soConectar')}
         </Button>
         {rodando && <Spinner label={t('h.ssRodando')} labelHidden />}
       </Row>
@@ -349,14 +390,18 @@ function FormSemSenha({ h }: { h: HostPublico }) {
             <Text size="sm">{(r.erro ?? '').slice(0, 2000)}</Text>
           </Callout>
         ))}
-    </Stack>
+    </Box>
   )
 }
 
 function CartaoHost({ h }: { h: HostPublico }) {
   const conectado = h.estado === 'conectado' || h.estado === 'reconectando'
   const pedeSenha = !!h.orcaPedeSenha && !h.semSenhaEm
-  const aberto = read(formAberto) === h.id
+  // O servidor recusou a chave, ou o Orca diz que ele pede senha e o plugin ainda não entrou:
+  // o campo de senha já aparece aberto, sem precisar achar o botão.
+  const pedindo = h.estado === 'sem-acesso' || (pedeSenha && !conectado && h.estado !== 'conectando')
+  const aberto = read(formAberto) === h.id || pedindo
+  const erroDoCartao = read(errosHost)[h.id]
   return (
     <Card title={h.nome} description={endereco(h)}>
       <Stack gap="sm">
@@ -368,11 +413,23 @@ function CartaoHost({ h }: { h: HostPublico }) {
           )}
           {pedeSenha && <Badge tone="warning">{t('h.pedeSenha')}</Badge>}
           {!!h.semSenhaEm && <Badge tone="success">{t('h.semSenha')}</Badge>}
+          {h.comSenha && conectado && <Badge tone="accent">{t('h.comSenha')}</Badge>}
           {h.orcaReconectaAoIniciar === false && <Badge tone="warning">{t('h.reconectaDesligado')}</Badge>}
         </Row>
-        {h.erro && (
-          <Text size="sm" tone={h.estado === 'reconectando' ? 'warning' : 'danger'}>
-            {h.erro.slice(0, 1000)}
+        {h.estado === 'sem-acesso' ? (
+          <Text size="sm" tone="warning">
+            {t('h.semAcessoTexto')}
+          </Text>
+        ) : (
+          h.erro && (
+            <Text size="sm" tone={h.estado === 'reconectando' ? 'warning' : 'danger'}>
+              {h.erro.slice(0, 1000)}
+            </Text>
+          )
+        )}
+        {erroDoCartao && erroDoCartao !== h.erro && (
+          <Text size="sm" tone="danger">
+            {erroDoCartao.slice(0, 1000)}
           </Text>
         )}
         {h.orcaReconectaAoIniciar === false && (
@@ -402,14 +459,16 @@ function CartaoHost({ h }: { h: HostPublico }) {
               variant="outline"
               icon="play"
               disabled={estaOcupado(`con:${h.id}`) || h.estado === 'conectando'}
-              onPress={() => void acao(`con:${h.id}`, () => pedir('hosts.conectar', { id: h.id }, { timeoutMs: 60_000 }))}
+              onPress={() => void conectarHost(h.id, false)}
             >
-              {t('h.conectar')}
+              {pedindo ? t('h.tentarDeNovo') : t('h.conectar')}
             </Button>
           )}
-          <Button size="sm" variant={pedeSenha || h.estado === 'sem-acesso' ? 'solid' : 'outline'} tone={pedeSenha || h.estado === 'sem-acesso' ? 'accent' : 'neutral'} icon="zap" onPress={() => set(formAberto, aberto ? null : h.id)}>
-            {t('h.semSenhaBotao')}
-          </Button>
+          {!pedindo && (
+            <Button size="sm" variant={pedeSenha ? 'solid' : 'outline'} tone={pedeSenha ? 'accent' : 'neutral'} icon="zap" onPress={() => set(formAberto, read(formAberto) === h.id ? null : h.id)}>
+              {t('h.semSenhaBotao')}
+            </Button>
+          )}
           {h.origem === 'manual' && (
             <IconButton
               icon="delete"
@@ -421,7 +480,7 @@ function CartaoHost({ h }: { h: HostPublico }) {
           )}
         </Row>
         <Switch label={t('h.manter')} checked={h.manter} onChange={(v) => void acao(`manter:${h.id}`, () => pedir('hosts.manter', { id: h.id, manter: v }))} />
-        {aberto && <FormSemSenha h={h} />}
+        {aberto && <FormSemSenha h={h} pedindo={pedindo} />}
       </Stack>
     </Card>
   )

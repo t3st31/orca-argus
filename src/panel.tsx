@@ -3,6 +3,7 @@
 import {
   atom,
   Badge,
+  Box,
   Button,
   Callout,
   Card,
@@ -14,6 +15,7 @@ import {
   files,
   Heading,
   IconButton,
+  Image,
   Input,
   KeyValue,
   Link,
@@ -31,18 +33,23 @@ import {
   Stack,
   Switch,
   Tab,
+  Table,
   Tabs,
   Text,
   Textarea,
   update,
   type PanelContext,
+  type TableRow,
   type Tone
 } from 'orca'
 import type {
+  AgenteContasPublico,
+  InstalacaoPiPublica,
   ConfigClaudeCode,
   ConfigGeral,
   ConfigOrq,
   ContextoOrq,
+  EstadoContasPublico,
   EstadoGeral,
   FrentePublica,
   MissaoPublica,
@@ -51,6 +58,7 @@ import type {
 } from './protocol'
 import { normalizarIdioma, t as traduzir, type Chave, type Params } from './i18n'
 import { pedir } from './pedir'
+import { caminhoDoIcone, iconeAutomatico, iconeDoCaminho } from './icones'
 
 // Lido a cada uso: o Orca define env.locale quando o painel abre, depois de o módulo carregar.
 const idioma = (): ReturnType<typeof normalizarIdioma> => normalizarIdioma(env.locale)
@@ -171,6 +179,8 @@ export function setup(ctx: PanelContext): void {
       }
     }),
     plugin.on('missao.lista', ({ missoes: lista }) => set(missoes, lista)),
+    plugin.on('contas.mudou', ({ estado }) => set(contas, estado)),
+    plugin.on('provedores.mudou', ({ provedores: lista }) => set(provedores, lista)),
     plugin.on('missao.parcial', ({ missaoId, partes }) => {
       if (read(aberta) === missaoId) update(parciais, (p) => ({ ...p, ...partes }))
     })
@@ -182,6 +192,7 @@ export function setup(ctx: PanelContext): void {
   void carregarMissoes().catch((e) => set(erro, String(e?.message ?? e)))
   void carregarProvedores().catch((e) => set(erro, String(e?.message ?? e)))
   void carregarContexto().catch(() => undefined)
+  void carregarContas().catch(() => undefined)
 }
 
 let buscandoDetalhe = false
@@ -584,6 +595,11 @@ function presetDe(id: string): PresetPublico | undefined {
   return read(presets).find((p) => p.id === id)
 }
 
+/** A resposta dos pedidos de modelos e de ícone já traz o provedor inteiro: troca na lista. */
+function trocarNaLista(p: ProvedorPublico): void {
+  update(provedores, (l) => l.map((x) => (x.id === p.id ? p : x)))
+}
+
 async function adicionarProvedor(): Promise<void> {
   await acao('adicionar', async () => {
     const n = read(novo)
@@ -607,20 +623,228 @@ async function adicionarProvedor(): Promise<void> {
   })
 }
 
+// --- editor de modelos ---
+
+/** Linhas da tabela por vez (rolar até o fim carrega mais): uma lista de 3000 modelos não pesa. */
+const POR_PAGINA = 150
+
+type EditorModelos = { busca: string; soAtivos: boolean; mostrar: number; novo: string }
+const EDITOR_VAZIO: EditorModelos = { busca: '', soAtivos: false, mostrar: POR_PAGINA, novo: '' }
+const editores = atom<Record<string, EditorModelos>>({})
+/** Ativos escolhidos no painel e ainda não confirmados pelo worker: a tela não espera a gravação. */
+const ativosLocais = atom<Record<string, string[]>>({})
+
+const editorDe = (id: string): EditorModelos => read(editores)[id] ?? EDITOR_VAZIO
+function mudarEditor(id: string, mudanca: Partial<EditorModelos>): void {
+  update(editores, (e) => ({ ...e, [id]: { ...(e[id] ?? EDITOR_VAZIO), ...mudanca } }))
+}
+
+/** "deepseek v4" acha "deepseek-v4.1-flash": hífen, ponto, barra e dois-pontos contam como espaço. */
+const normalizarBusca = (s: string): string =>
+  s
+    .toLowerCase()
+    .replace(/[-_./:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+function filtrarModelos(modelos: readonly string[], busca: string): string[] {
+  const termos = normalizarBusca(busca).split(' ').filter(Boolean)
+  if (!termos.length) return [...modelos]
+  return modelos.filter((m) => {
+    const n = normalizarBusca(m)
+    return termos.every((termo) => n.includes(termo))
+  })
+}
+
+const ativosDe = (p: ProvedorPublico): string[] => read(ativosLocais)[p.id] ?? p.modelosAtivos
+
+/** Grava os ativos em fila (um pedido por vez, sempre com a escolha mais nova). */
+const filaAtivos = new Map<string, Promise<void>>()
+function definirAtivos(p: ProvedorPublico, ativos: Iterable<string>): void {
+  const conjunto = new Set(ativos)
+  const ordenados = p.modelos.filter((m) => conjunto.has(m))
+  update(ativosLocais, (a) => ({ ...a, [p.id]: ordenados }))
+  const anterior = filaAtivos.get(p.id) ?? Promise.resolve()
+  const esta: Promise<void> = anterior.then(async () => {
+    const maisNova = read(ativosLocais)[p.id] ?? ordenados
+    try {
+      trocarNaLista(await pedir('provedores.ativos', { id: p.id, ativos: maisNova }))
+    } catch (e) {
+      set(erro, (e as Error)?.message || String(e))
+    }
+  })
+  filaAtivos.set(p.id, esta)
+  void esta.then(() => {
+    if (filaAtivos.get(p.id) !== esta) return
+    filaAtivos.delete(p.id)
+    update(ativosLocais, (a) => {
+      const copia = { ...a }
+      delete copia[p.id]
+      return copia
+    })
+  })
+}
+
+function rotuloContexto(n?: number): string {
+  if (!n) return ''
+  return n >= 1_000_000 ? `${(n / 1_000_000).toFixed(n % 1_000_000 ? 1 : 0)}M` : `${Math.round(n / 1000)}K`
+}
+
+function EditorDeModelos({ p }: { p: ProvedorPublico }) {
+  const ed = editorDe(p.id)
+  const ativos = ativosDe(p)
+  const conjunto = new Set(ativos)
+  const manuais = new Set(p.modelosManuais)
+  const base = ed.soAtivos ? p.modelos.filter((m) => conjunto.has(m)) : p.modelos
+  const filtrados = filtrarModelos(base, ed.busca)
+  const visiveis = filtrados.slice(0, ed.mostrar)
+  const ativosFiltrados = filtrados.filter((m) => conjunto.has(m)).length
+  const buscando = ed.busca.trim().length > 0
+  const buscaComoModelo = ed.busca.trim()
+  const podeAdicionarBusca = buscando && !/\s/.test(buscaComoModelo) && !p.modelos.includes(buscaComoModelo) && filtrados.length === 0
+  const linhas: TableRow[] = visiveis.map((m) => {
+    const d = p.detalhes[m]
+    const recursos = [d?.imagem ? t('mod.imagem') : '', d?.raciocinio ? t('mod.raciocinio') : '', manuais.has(m) ? t('mod.manual') : ''].filter(Boolean).join(' · ')
+    return { key: m, cells: { modelo: m, contexto: rotuloContexto(d?.contexto), recursos } }
+  })
+  const adicionar = (modelo: string): void =>
+    void acao(`addModelo:${p.id}`, async () => {
+      trocarNaLista(await pedir('provedores.adicionarModelo', { id: p.id, modelo }))
+      mudarEditor(p.id, { novo: '', busca: '' })
+    })
+  return (
+    <Stack gap="sm">
+      <Text size="xs" muted>
+        {t('mod.explica')}
+      </Text>
+      <Input label={t('mod.buscar')} type="search" placeholder={t('mod.buscarExemplo')} value={ed.busca} onChange={(v) => mudarEditor(p.id, { busca: v, mostrar: POR_PAGINA })} />
+      <Row gap="xs" wrap align="center">
+        <Button size="sm" variant="outline" icon="check" disabled={!filtrados.length || ativosFiltrados === filtrados.length} onPress={() => definirAtivos(p, [...ativos, ...filtrados])}>
+          {buscando ? t('mod.marcarEncontrados', { n: filtrados.length }) : t('mod.marcarTodos')}
+        </Button>
+        <Button size="sm" variant="outline" icon="close" disabled={!ativosFiltrados} onPress={() => definirAtivos(p, ativos.filter((m) => !filtrados.includes(m)))}>
+          {buscando ? t('mod.desmarcarEncontrados', { n: ativosFiltrados }) : t('mod.desmarcarTodos')}
+        </Button>
+        <Checkbox label={t('mod.soAtivos')} checked={ed.soAtivos} onChange={(v) => mudarEditor(p.id, { soAtivos: v, mostrar: POR_PAGINA })} />
+      </Row>
+      <Table
+        label={t('mod.tabela', { nome: p.nome })}
+        columns={[
+          { key: 'modelo', label: t('mod.colModelo') },
+          { key: 'contexto', label: t('mod.colContexto'), align: 'end', width: 'xs', hideBelow: 'sm' },
+          { key: 'recursos', label: t('mod.colRecursos'), width: 'sm', hideBelow: 'md' }
+        ]}
+        rows={linhas}
+        selectionMode="multiple"
+        selected={visiveis.filter((m) => conjunto.has(m))}
+        onSelectionChange={({ keys }) => {
+          // A tabela só conhece as linhas à vista: o que está fora delas fica como estava.
+          const naTela = new Set(visiveis)
+          definirAtivos(p, [...ativos.filter((m) => !naTela.has(m)), ...keys])
+        }}
+        hasMore={filtrados.length > visiveis.length}
+        onLoadMore={() => mudarEditor(p.id, { mostrar: ed.mostrar + POR_PAGINA })}
+        emptyText={buscando ? t('mod.nadaEncontrado') : t('mod.semModelos')}
+        maxHeight="md"
+      />
+      <Text size="xs" muted>
+        {buscando ? t('mod.resumoBusca', { ativos: ativos.length, total: p.modelos.length, achados: filtrados.length }) : t('mod.resumo', { ativos: ativos.length, total: p.modelos.length })}
+        {p.totalModelos > p.modelos.length ? ` ${t('mod.cortado', { n: p.totalModelos })}` : ''}
+      </Text>
+      {podeAdicionarBusca && (
+        <Row>
+          <Button size="sm" tone="accent" icon="add" disabled={estaOcupado(`addModelo:${p.id}`)} onPress={() => adicionar(buscaComoModelo)}>
+            {t('mod.adicionarBusca', { modelo: buscaComoModelo.slice(0, 80) })}
+          </Button>
+        </Row>
+      )}
+      <Row gap="sm" align="end">
+        <Input
+          label={t('mod.adicionarNome')}
+          placeholder={t('prov.modeloExemplo')}
+          value={ed.novo}
+          invalid={/\s/.test(ed.novo.trim())}
+          onChange={(v) => mudarEditor(p.id, { novo: v })}
+          onSubmit={(v) => {
+            if (v.trim() && !/\s/.test(v.trim())) adicionar(v.trim())
+          }}
+        />
+        <Button size="sm" icon="add" disabled={!ed.novo.trim() || /\s/.test(ed.novo.trim()) || estaOcupado(`addModelo:${p.id}`)} onPress={() => adicionar(ed.novo.trim())}>
+          {t('mod.adicionar')}
+        </Button>
+      </Row>
+      {p.modelosManuais.length > 0 && (
+        <Stack gap="xs">
+          <Text size="xs" muted>
+            {t('mod.manuais')}
+          </Text>
+          <Row gap="xs" wrap>
+            {p.modelosManuais.slice(0, 60).map((m) => (
+              <Button
+                key={m}
+                size="xs"
+                variant="ghost"
+                icon="close"
+                tooltip={t('mod.removerManual', { modelo: m })}
+                onPress={() => void acao(`rmModelo:${p.id}`, async () => trocarNaLista(await pedir('provedores.removerModelo', { id: p.id, modelo: m })))}
+              >
+                {m.slice(0, 60)}
+              </Button>
+            ))}
+          </Row>
+        </Stack>
+      )}
+    </Stack>
+  )
+}
+
+/** O ícone do provedor: o logotipo da marca ou a inicial colorida (assets/provedores). */
+function IconeProvedor({ src }: { src: string }) {
+  return (
+    <Box width={40} height={40} shrink={false}>
+      <Image src={src || 'assets/provedores/gerados/a-0.webp'} alt="" size="full" />
+    </Box>
+  )
+}
+
 function CartaoProvedor({ p }: { p: ProvedorPublico }) {
   const teste = read(testes)[p.id] ?? (p.teste ? { ok: p.teste.ok, detalhe: p.teste.detalhe ?? '', latenciaMs: p.teste.latenciaMs } : undefined)
   const noClaude = read(claude)?.provedorId === p.id
   const emEdicao = read(editando) === p.id
   const e = read(edicao)
+  const ativos = ativosDe(p)
+  const pi = read(geral)?.pi
+  const salvarPadrao = (v: string): void => void acao(`modelo:${p.id}`, async () => (await pedir('provedores.atualizar', { id: p.id, modeloPadrao: v }), await carregarProvedores()))
   return (
-    <Card title={p.nome} description={p.baseUrl}>
+    <Card>
       <Stack gap="sm">
+        <Row gap="sm" align="center">
+          <IconeProvedor src={p.icone} />
+          <Box grow gap="none" minWidth={0}>
+            <Text weight="semibold" truncate>
+              {p.nome}
+            </Text>
+            <Text size="xs" muted truncate>
+              {p.baseUrl}
+            </Text>
+          </Box>
+          <IconButton
+            icon="refresh"
+            label={t('prov.trocarIcone')}
+            variant="ghost"
+            size="sm"
+            disabled={estaOcupado(`icone:${p.id}`)}
+            onPress={() => void acao(`icone:${p.id}`, async () => trocarNaLista(await pedir('provedores.icone', { id: p.id })))}
+          />
+        </Row>
         <Row gap="xs" wrap>
           {p.padrao && <Badge tone="accent">{t('prov.padrao')}</Badge>}
           <Badge tone={p.ativo ? 'success' : 'neutral'}>{p.ativo ? t('prov.ativo') : t('prov.inativo')}</Badge>
           <Badge tone="neutral">{p.protocolo === 'anthropic' ? 'Anthropic' : 'OpenAI'}</Badge>
           {!p.temChave && presetDe(p.presetId)?.precisaChave && <Badge tone="danger">{t('prov.semChave')}</Badge>}
           {noClaude && <Badge tone="accent">Claude Code</Badge>}
+          {p.ativo && p.noOrca && ativos.length > 0 && pi?.instalado !== false && !pi?.erro && <Badge tone="success">{t('prov.naListaOrca')}</Badge>}
+          {p.ativo && p.noOrca && pi?.instalado === false && <Badge tone="warning">{t('prov.faltaPi')}</Badge>}
           {teste && <Badge tone={teste.ok ? 'success' : 'danger'}>{teste.ok ? `${t('prov.testeOk')}${teste.latenciaMs ? ` · ${(teste.latenciaMs / 1000).toFixed(1)} s` : ''}` : t('prov.testeFalhou')}</Badge>}
         </Row>
         {teste && !teste.ok && (
@@ -628,25 +852,32 @@ function CartaoProvedor({ p }: { p: ProvedorPublico }) {
             {teste.detalhe.slice(0, 600)}
           </Text>
         )}
-        {p.modelos.length > 0 ? (
+        {ativos.length > 0 ? (
           <Select
             label={t('prov.modeloPadrao')}
-            value={p.modeloPadrao ?? ''}
+            value={p.modeloPadrao && ativos.includes(p.modeloPadrao) ? p.modeloPadrao : ''}
             placeholder={t('prov.escolhaModelo')}
-            options={p.modelos.slice(0, 500).map((x) => ({ value: x, label: x }))}
-            onChange={(v) => void acao(`modelo:${p.id}`, async () => (await pedir('provedores.atualizar', { id: p.id, modeloPadrao: v }), await carregarProvedores()))}
+            options={ativos.slice(0, 500).map((x) => ({ value: x, label: x }))}
+            onChange={salvarPadrao}
           />
+        ) : p.modelos.length > 0 ? (
+          <Text size="sm" tone="warning">
+            {t('mod.nenhumAtivo')}
+          </Text>
         ) : (
-          <Input
-            label={t('prov.modeloPadrao')}
-            placeholder={t('prov.modeloExemplo')}
-            defaultValue={p.modeloPadrao ?? ''}
-            onSubmit={(v) => void acao(`modelo:${p.id}`, async () => (await pedir('provedores.atualizar', { id: p.id, modeloPadrao: v }), await carregarProvedores()))}
-          />
+          <Input label={t('prov.modeloPadrao')} placeholder={t('prov.modeloExemplo')} defaultValue={p.modeloPadrao ?? ''} onSubmit={salvarPadrao} />
         )}
-        <Text size="xs" muted>
-          {t('prov.modelosN', { n: p.modelos.length })}
-        </Text>
+        {p.modelos.length > 0 && (
+          <Collapsible title={t('mod.titulo', { ativos: ativos.length, total: p.modelos.length })} description={t('mod.descricao')}>
+            <EditorDeModelos p={p} />
+          </Collapsible>
+        )}
+        <Switch
+          label={t('prov.noOrca')}
+          checked={p.noOrca}
+          disabled={!p.ativo}
+          onChange={(v) => void acao(`noOrca:${p.id}`, async () => trocarNaLista(await pedir('provedores.atualizar', { id: p.id, noOrca: v })))}
+        />
         <Row gap="xs" wrap>
           <Button
             size="sm"
@@ -738,6 +969,19 @@ function CartaoProvedor({ p }: { p: ProvedorPublico }) {
   )
 }
 
+/**
+ * O ícone que o provedor novo vai ganhar (a mesma regra do worker). Só muda com a primeira letra do
+ * nome ou com a marca reconhecida: o Orca guarda até 64 imagens por painel aberto.
+ */
+function iconeDoNovo(presetId: string, nome: string, baseUrl: string): string {
+  const preset = presetDe(presetId)
+  if (preset?.icone) return preset.icone
+  const usados = read(provedores)
+    .map((p) => iconeDoCaminho(p.icone))
+    .filter((x): x is string => !!x)
+  return caminhoDoIcone(iconeAutomatico({ id: '', presetId, nome, baseUrl }, usados))
+}
+
 function NovoProvedor() {
   const n = read(novo)
   const preset = presetDe(n.presetId)
@@ -745,12 +989,17 @@ function NovoProvedor() {
   return (
     <Card title={t('prov.adicionarTitulo')} description={t('prov.adicionarDescricao')}>
       <Stack gap="sm">
-        <Select
-          label={t('prov.tipo')}
-          value={n.presetId}
-          options={read(presets).map((p) => ({ value: p.id, label: p.id === 'custom-openai' ? t('prov.customOpenai') : p.id === 'custom-anthropic' ? t('prov.customAnthropic') : p.nome }))}
-          onChange={(v) => update(novo, (x) => ({ ...x, presetId: v, baseUrl: '', protocolo: (v === 'custom-anthropic' ? 'anthropic' : 'openai') as 'openai' | 'anthropic' }))}
-        />
+        <Row gap="sm" align="end">
+          <IconeProvedor src={iconeDoNovo(n.presetId, n.nome || (personalizado ? '' : (preset?.nome ?? '')), n.baseUrl)} />
+          <Box grow minWidth={0}>
+            <Select
+              label={t('prov.tipo')}
+              value={n.presetId}
+              options={read(presets).map((p) => ({ value: p.id, label: p.id === 'custom-openai' ? t('prov.customOpenai') : p.id === 'custom-anthropic' ? t('prov.customAnthropic') : p.nome }))}
+              onChange={(v) => update(novo, (x) => ({ ...x, presetId: v, baseUrl: '', protocolo: (v === 'custom-anthropic' ? 'anthropic' : 'openai') as 'openai' | 'anthropic' }))}
+            />
+          </Box>
+        </Row>
         <Input label={t('prov.nome')} placeholder={preset?.nome ?? ''} value={n.nome} onChange={(v) => update(novo, (x) => ({ ...x, nome: v }))} />
         <Input
           label={t('prov.baseUrl')}
@@ -798,7 +1047,8 @@ function ClaudeCodeCard() {
   const direto = !!p && (!!p.anthropicBaseUrl || p.protocolo === 'anthropic')
   const g = read(geral)
   const atual = read(claude)
-  const modelos = p ? [...new Set([p.modeloPadrao, ...p.modelos].filter(Boolean) as string[])] : []
+  // Os modelos ligados no editor (e o já escolhido, para não sumir da lista).
+  const modelos = p ? [...new Set([f.modelo, p.modeloPadrao, ...ativosDe(p)].filter(Boolean) as string[])] : []
   return (
     <Card title={t('cc.titulo')} description={t('cc.descricao')}>
       <Stack gap="sm">
@@ -874,6 +1124,156 @@ function ClaudeCodeCard() {
   )
 }
 
+/** Como os provedores chegam ao seletor de modelos do Orca (pelo agente Pi). */
+/** Fim da instalação do Pi já visto ("Entendi"): o aviso de sucesso some. */
+const piVisto = atom<number>(0)
+
+const instalarOPi = (): void =>
+  void acao('pi', async () => {
+    await pedir('pi.instalar', undefined, { timeoutMs: 30_000 })
+    await carregarGeral()
+  })
+
+function InstalandoPi({ inst }: { inst: InstalacaoPiPublica }) {
+  const etapa = t(`pi.etapa.${inst.etapa ?? 'baixar'}` as 'pi.etapa.baixar')
+  const cancelar = (): void =>
+    void acao('piCancelar', async () => {
+      await pedir('pi.cancelarInstalacao', undefined, { timeoutMs: 30_000 })
+      await carregarGeral()
+    })
+  return (
+    <Callout tone="accent" icon="download" title={t('pi.instalandoTitulo')}>
+      <Stack gap="xs">
+        <Row gap="sm">
+          <Spinner label={etapa} labelHidden />
+          <Text size="sm">{etapa}</Text>
+        </Row>
+        {inst.linhas.length > 0 && <Code block>{inst.linhas.slice(-6).join('\n')}</Code>}
+        <Row>
+          <Button size="sm" variant="ghost" icon="stop" disabled={estaOcupado('piCancelar')} onPress={cancelar}>
+            {t('geral.cancelar')}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+function SaidaDoInstalador({ linhas }: { linhas: string[] }) {
+  if (linhas.length === 0) return null
+  return (
+    <Collapsible title={t('pi.saida')}>
+      <Code block>{linhas.join('\n')}</Code>
+    </Collapsible>
+  )
+}
+
+function FalhaDoPi({ inst, verificar }: { inst: InstalacaoPiPublica; verificar: () => void }) {
+  const falha = inst.falha === 'fora-do-path' ? 'foraDoPath' : (inst.falha ?? 'saida')
+  return (
+    <Callout tone="danger" icon="error" title={t('pi.falhaTitulo')}>
+      <Stack gap="xs">
+        <Text size="sm">{t(`pi.falha.${falha}` as 'pi.falha.saida')}</Text>
+        {inst.detalhe && (inst.falha === 'saida' || inst.falha === 'baixar') && <Code block>{inst.detalhe}</Code>}
+        <SaidaDoInstalador linhas={inst.linhas} />
+        <Row gap="sm">
+          <Button size="sm" variant="solid" icon="download" disabled={estaOcupado('pi')} onPress={instalarOPi}>
+            {t('pi.tentarDeNovo')}
+          </Button>
+          <Button size="sm" variant="ghost" icon="refresh" disabled={estaOcupado('pi')} onPress={verificar}>
+            {t('pi.verificar')}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+function PiInstalado({ inst }: { inst: InstalacaoPiPublica }) {
+  if (read(piVisto) === inst.fim) return null
+  return (
+    <Callout tone="success" icon="check" title={t('pi.instaladoTitulo', { versao: inst.versao ?? '' })}>
+      <Stack gap="xs">
+        <Text size="sm">{inst.orcaVe ? t('pi.instaladoOrcaVe') : t('pi.instaladoAbrir')}</Text>
+        {inst.comando && (
+          <Text size="xs" muted>
+            {t('pi.instaladoEm', { caminho: inst.comando })}
+          </Text>
+        )}
+        <Row>
+          <Button size="sm" variant="ghost" onPress={() => set(piVisto, inst.fim ?? 0)}>
+            {t('pi.entendi')}
+          </Button>
+        </Row>
+      </Stack>
+    </Callout>
+  )
+}
+
+function ListaDoOrca() {
+  const pi = read(geral)?.pi
+  const lista = read(provedores)
+  if (!pi) return null
+  const inst = pi.instalacao
+  const exemplo = lista.find((p) => p.ativo && p.noOrca && ativosDe(p).length > 0)
+  const sincronizar = (): void => void acao('pi', async () => (await pedir('pi.sincronizar', undefined, { timeoutMs: 60_000 }), await carregarGeral()))
+  if (inst?.rodando) return <InstalandoPi inst={inst} />
+  // A última tentativa falhou (cancelar não é falha: volta o aviso com o botão).
+  if (inst && inst.ok === false && inst.falha !== 'cancelado' && pi.instalado !== true) return <FalhaDoPi inst={inst} verificar={sincronizar} />
+  if (pi.instalado === false)
+    return (
+      <Callout tone="warning" icon="warning" title={t('pi.semPiTitulo')}>
+        <Stack gap="xs">
+          <Text size="sm">{t('pi.semPiTexto')}</Text>
+          {inst?.falha === 'cancelado' && (
+            <Text size="xs" muted>
+              {t('pi.falha.cancelado')}
+            </Text>
+          )}
+          <Row gap="sm">
+            <Button size="sm" variant="solid" icon="download" disabled={estaOcupado('pi')} onPress={instalarOPi}>
+              {t('pi.instalar')}
+            </Button>
+            <Button size="sm" variant="ghost" icon="refresh" disabled={estaOcupado('pi')} onPress={sincronizar}>
+              {t('pi.verificar')}
+            </Button>
+          </Row>
+        </Stack>
+      </Callout>
+    )
+  const sucesso = inst?.ok ? <PiInstalado inst={inst} /> : null
+  if (lista.length === 0) return sucesso
+  if (pi.erro)
+    return (
+      <Callout tone="danger" icon="error" title={t('pi.erroTitulo')}>
+        <Stack gap="xs">
+          <Text size="sm">{pi.erro.slice(0, 800)}</Text>
+          <Row>
+            <Button size="sm" variant="ghost" icon="refresh" disabled={estaOcupado('pi')} onPress={sincronizar}>
+              {t('pi.tentarDeNovo')}
+            </Button>
+          </Row>
+        </Stack>
+      </Callout>
+    )
+  return (
+    <Stack gap="sm">
+      {sucesso}
+      <Collapsible title={pi.provedores > 0 ? t('pi.okTitulo', { provedores: pi.provedores, modelos: pi.modelos }) : t('pi.vazioTitulo')} description={t('pi.descricao')}>
+        <Stack gap="xs">
+          <Text size="sm">{pi.provedores > 0 && exemplo ? t('pi.okTexto', { exemplo: `${exemplo.nome} · ${ativosDe(exemplo)[0] ?? ''}` }) : t('pi.vazioTexto')}</Text>
+          <Text size="xs" muted>
+            {t('pi.porque')}
+          </Text>
+          <Text size="xs" muted>
+            {t('pi.arquivo', { arquivo: pi.arquivo })}
+          </Text>
+        </Stack>
+      </Collapsible>
+    </Stack>
+  )
+}
+
 function AbaProvedores() {
   const lista = read(provedores)
   return (
@@ -881,6 +1281,7 @@ function AbaProvedores() {
       <Text size="sm" muted>
         {t('prov.explica')}
       </Text>
+      <ListaDoOrca />
       {lista.length === 0 ? (
         <EmptyState icon="plug" title={t('prov.nenhum')} description={t('prov.nenhumTexto')} />
       ) : (
@@ -892,6 +1293,140 @@ function AbaProvedores() {
       )}
       <NovoProvedor />
       <ClaudeCodeCard />
+    </Stack>
+  )
+}
+
+// ---------- contas (troca automática quando uma bate o limite) ----------
+
+const contas = atom<EstadoContasPublico | null>(null)
+
+async function carregarContas(atualizar = false): Promise<void> {
+  set(contas, await pedir('contas.estado', { atualizar }, { timeoutMs: 60_000 }))
+}
+
+function horaCurta(ms: number): string {
+  const d = new Date(ms)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return ms - Date.now() > 20 * 3_600_000 ? `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${hh}:${mm}` : `${hh}:${mm}`
+}
+
+function textoDoUso(uso: AgenteContasPublico['uso']): string {
+  if (!uso) return ''
+  const partes: string[] = []
+  const janela = (rotulo: string, j?: { usado: number; reiniciaEm?: number }): void => {
+    if (!j) return
+    partes.push(`${rotulo} ${Math.round(j.usado)}%${j.reiniciaEm && j.usado >= 100 ? ` (${t('contas.voltaAs', { hora: horaCurta(j.reiniciaEm) })})` : ''}`)
+  }
+  janela(t('contas.usoSessao'), uso.sessao)
+  janela(t('contas.usoSemanal'), uso.semanal)
+  janela(t('contas.usoMensal'), uso.mensal)
+  return partes.join(' · ')
+}
+
+function CartaoAgenteContas({ a }: { a: AgenteContasPublico }) {
+  const nome = a.agente === 'claude' ? 'Claude Code' : 'Codex'
+  const uso = textoDoUso(a.uso)
+  return (
+    <Card title={nome} description={a.sistema ? t('contas.usandoSistema') : undefined}>
+      <Stack gap="sm">
+        {uso && (
+          <Text size="sm" muted>
+            {t('contas.usoAgora', { uso })}
+          </Text>
+        )}
+        {a.contas.length === 0 ? (
+          <Text size="sm" muted>
+            {t('contas.nenhumaConta', { agente: nome })}
+          </Text>
+        ) : (
+          a.contas.map((c) => (
+            <Row key={c.id} gap="sm" align="center" wrap>
+              <Box grow gap="none" minWidth={0}>
+                <Text size="sm" weight={c.emUso ? 'semibold' : 'regular'} truncate>
+                  {c.rotulo}
+                </Text>
+                {c.limitadaAte && (
+                  <Text size="xs" tone="warning">
+                    {t('contas.noLimiteAte', { hora: horaCurta(c.limitadaAte) })}
+                  </Text>
+                )}
+              </Box>
+              {c.emUso && <Badge tone="accent">{t('contas.emUso')}</Badge>}
+              {c.limitadaAte ? <Badge tone="warning">{t('contas.noLimite')}</Badge> : <Badge tone="success">{t('contas.livre')}</Badge>}
+              {!c.emUso && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={estaOcupado(`usar:${a.agente}`)}
+                  onPress={() => void acao(`usar:${a.agente}`, async () => set(contas, await pedir('contas.usar', { agente: a.agente, conta: c.id }, { timeoutMs: 60_000 })))}
+                >
+                  {t('contas.usarEsta')}
+                </Button>
+              )}
+              {!!c.limitadaAte && (
+                <Button size="xs" variant="ghost" tooltip={t('contas.liberarDica')} onPress={() => void acao(`liberar:${a.agente}`, async () => set(contas, await pedir('contas.liberar', { agente: a.agente, conta: c.id })))}>
+                  {t('contas.liberar')}
+                </Button>
+              )}
+            </Row>
+          ))
+        )}
+      </Stack>
+    </Card>
+  )
+}
+
+function AbaContas() {
+  const e = read(contas)
+  if (!e) return <Spinner label={t('geral.carregando')} />
+  return (
+    <Stack gap="md">
+      <Text size="sm" muted>
+        {t('contas.explica')}
+      </Text>
+      <Switch label={t('contas.ligar')} checked={e.ligado} onChange={(v) => void acao('contasConfig', async () => set(contas, await pedir('contas.config', { ligado: v })))} />
+      <Switch label={t('contas.retomar')} checked={e.retomar} disabled={!e.ligado} onChange={(v) => void acao('contasConfig', async () => set(contas, await pedir('contas.config', { retomar: v })))} />
+      {e.erro && (
+        <Callout tone="danger" icon="error" title={t('contas.erroTitulo')}>
+          <Text size="sm">{e.erro.slice(0, 800)}</Text>
+        </Callout>
+      )}
+      {e.agentes.length === 0 && !e.erro ? (
+        <EmptyState icon="agent" title={t('contas.vazioTitulo')} description={t('contas.vazioTexto')} />
+      ) : (
+        <Stack gap="sm">
+          {e.agentes.map((a) => (
+            <CartaoAgenteContas key={a.agente} a={a} />
+          ))}
+        </Stack>
+      )}
+      <Row gap="sm" align="center" wrap>
+        <Button size="sm" variant="outline" icon="refresh" disabled={e.verificando || estaOcupado('contasVerificar')} onPress={() => void acao('contasVerificar', () => carregarContas(true))}>
+          {e.verificando || estaOcupado('contasVerificar') ? t('contas.verificando') : t('contas.verificar')}
+        </Button>
+        {e.verificadoEm && (
+          <Text size="xs" muted>
+            {t('contas.verificadoEm')} <RelativeTime at={e.verificadoEm} format="short" />
+          </Text>
+        )}
+      </Row>
+      <Collapsible title={t('contas.historico')} description={e.historico.length ? String(e.historico.length) : t('contas.semHistorico')}>
+        {e.historico.length === 0 ? (
+          <Text size="sm" muted>
+            {t('contas.semHistorico')}
+          </Text>
+        ) : (
+          <Stack gap="xs">
+            {e.historico.map((h, i) => (
+              <Text key={`h${i}`} size="sm">
+                <RelativeTime at={h.em} format="short" muted /> — {h.texto.slice(0, 400)}
+              </Text>
+            ))}
+          </Stack>
+        )}
+      </Collapsible>
     </Stack>
   )
 }
@@ -1038,6 +1573,9 @@ export default function Panel() {
         </Tab>
         <Tab value="provedores" label={t('aba.provedores')} icon="plug">
           <AbaProvedores />
+        </Tab>
+        <Tab value="contas" label={t('aba.contas')} icon="agent">
+          <AbaContas />
         </Tab>
         <Tab value="ferramentas" label={t('aba.ferramentas')} icon="wrench">
           <AbaFerramentas />

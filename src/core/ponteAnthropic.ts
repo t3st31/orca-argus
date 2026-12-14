@@ -2,12 +2,91 @@
 // vira Chat Completions para qualquer provedor compatível com OpenAI (OpenRouter, Groq, Gemini,
 // Ollama…) e a resposta volta no formato da Anthropic, com streaming e ferramentas. Só no
 // 127.0.0.1 e só com o token que o plugin passa ao Claude Code no lançamento.
+//
+// Também repassa, sem converter, os pedidos do Pi (a lista de modelos do Orca): /o/<id>/v1/… vai
+// para a API compatível com OpenAI do provedor e /a/<id>/v1/… para a da Anthropic, com a chave de
+// verdade posta aqui. O Pi conhece só um token derivado por provedor (pi.ts).
 import http from 'node:http'
-import { timingSafeEqual } from 'node:crypto'
-import type { ProvedorPronto, RegistroProvedores } from './provedores'
-import { lerSse } from './chat'
+import { once } from 'node:events'
+import { createHmac, timingSafeEqual } from 'node:crypto'
+import { modelosAtivos, type ProvedorPronto, type RegistroProvedores } from './provedores'
+import { lerSse, urlAnthropic } from './chat'
 import { textoDoErro } from './util'
 import { t } from '../i18n'
+
+/** O token que a ponte aceita para um provedor só (o que vai no models.json do Pi). */
+export function tokenDerivado(token: string, provedorId: string): string {
+  return createHmac('sha256', token).update(`argus-orca-pi:${provedorId}`).digest('hex').slice(0, 48)
+}
+
+/** Cabeçalhos do cliente que não seguem para o provedor (conexão, autenticação, navegador). */
+const NAO_REPASSAR = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'transfer-encoding',
+  'upgrade',
+  'te',
+  'trailer',
+  'content-length',
+  'authorization',
+  'x-api-key',
+  'api-key',
+  'accept-encoding',
+  'origin',
+  'referer',
+  'cookie',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-real-ip'
+])
+
+/** Campos do Chat Completions que nem todo servidor compatível aceita: saem quando o erro os cita. */
+const CAMPOS_OPCIONAIS = [
+  'reasoning_effort',
+  'reasoning',
+  'include_reasoning',
+  'thinking',
+  'enable_thinking',
+  'chat_template_kwargs',
+  'stream_options',
+  'parallel_tool_calls',
+  'prompt_cache_key',
+  'prompt_cache_retention',
+  'safety_identifier',
+  'service_tier',
+  'store',
+  'metadata',
+  'user',
+  'verbosity',
+  'session_id',
+  'top_k',
+  'min_p',
+  'repetition_penalty',
+  'seed',
+  'logprobs',
+  'top_logprobs',
+  'max_completion_tokens'
+]
+
+/** Ajustes antes de mandar a um servidor que não é a OpenAI: `store` sai e o limite vira `max_tokens`. */
+export function ajustarCorpoOpenAi(corpo: Record<string, unknown>, openAiOficial: boolean): Record<string, unknown> {
+  if (openAiOficial) return corpo
+  const c = { ...corpo }
+  delete c.store
+  if (c.max_completion_tokens !== undefined) {
+    if (c.max_tokens === undefined) c.max_tokens = c.max_completion_tokens
+    delete c.max_completion_tokens
+  }
+  return c
+}
+
+/** Os campos opcionais que a mensagem de erro do provedor cita e que o pedido tem. */
+export function camposRecusados(erro: string, corpo: Record<string, unknown>): string[] {
+  const texto = erro.toLowerCase()
+  return CAMPOS_OPCIONAIS.filter((c) => c in corpo && new RegExp(`(^|[^a-z_])${c}([^a-z_]|$)`).test(texto))
+}
 
 type Bloco = { type: string; [k: string]: unknown }
 type MensagemAnthropic = { role: 'user' | 'assistant'; content: string | Bloco[] }
@@ -232,15 +311,41 @@ export class PonteAnthropic {
     res.end(JSON.stringify(corpo))
   }
 
+  /** O endereço que o Pi usa (o models.json leva este). */
+  get endereco(): string {
+    return `http://127.0.0.1:${this.opcoes.porta}`
+  }
+
+  private autorizado(enviado: string, provedorId?: string): boolean {
+    const token = this.opcoes.token()
+    if (!token || !enviado) return false
+    if (igual(enviado, token)) return true
+    return !!provedorId && igual(enviado, tokenDerivado(token, provedorId))
+  }
+
   private async atender(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const porta = this.opcoes.porta
     const host = (req.headers.host ?? '').toLowerCase()
     if (host !== `127.0.0.1:${porta}` && host !== `localhost:${porta}`) return this.json(res, 403, erroAnthropic(403, 'forbidden host').corpo)
     if (req.headers.origin !== undefined) return this.json(res, 403, erroAnthropic(403, 'browser requests are not accepted').corpo)
-    const token = this.opcoes.token()
     const enviado = String(req.headers['x-api-key'] ?? '') || String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
-    if (!token || !enviado || !igual(enviado, token)) return this.json(res, 401, erroAnthropic(401, 'invalid ARGUS bridge token').corpo)
-    const m = /^\/p\/([^/]+)(\/v1\/[a-z_/]+)$/.exec((req.url ?? '').split('?')[0])
+    const url = req.url ?? ''
+    const caminho = url.split('?')[0]
+    const repasse = /^\/([oa])\/([^/]+)\/v1\/([A-Za-z0-9_./-]+)$/.exec(caminho)
+    if (repasse) {
+      let id = ''
+      try {
+        id = decodeURIComponent(repasse[2])
+      } catch {
+        return this.json(res, 404, erroAnthropic(404, 'not found').corpo)
+      }
+      if (!this.autorizado(enviado, id)) return this.json(res, 401, erroAnthropic(401, 'invalid ARGUS bridge token').corpo)
+      if (repasse[3].split('/').some((parte) => parte === '..' || parte === '.')) return this.json(res, 404, erroAnthropic(404, 'not found').corpo)
+      const consulta = url.includes('?') ? url.slice(url.indexOf('?')) : ''
+      return this.repassar(repasse[1] as 'o' | 'a', id, repasse[3], consulta, req, res)
+    }
+    if (!this.autorizado(enviado)) return this.json(res, 401, erroAnthropic(401, 'invalid ARGUS bridge token').corpo)
+    const m = /^\/p\/([^/]+)(\/v1\/[a-z_/]+)$/.exec(caminho)
     if (!m) return this.json(res, 404, erroAnthropic(404, 'not found').corpo)
     const provedorId = decodeURIComponent(m[1])
     const rota = m[2]
@@ -252,7 +357,7 @@ export class PonteAnthropic {
     }
     if (req.method === 'GET' && rota === '/v1/models') {
       return this.json(res, 200, {
-        data: [p.modeloPadrao, ...p.modelos].filter(Boolean).map((id) => ({ type: 'model', id, display_name: id, created_at: new Date(0).toISOString() })),
+        data: modelosAtivos(p).map((id) => ({ type: 'model', id, display_name: id, created_at: new Date(0).toISOString() })),
         has_more: false
       })
     }
@@ -279,6 +384,105 @@ export class PonteAnthropic {
       this.estado = { ...this.estado, ultimoErro: msg }
       this.opcoes.log(`ponte ${p.nome}: ${msg}`)
       if (!res.headersSent) this.json(res, 502, erroAnthropic(502, msg).corpo)
+      else res.end()
+    }
+  }
+
+  /** Repasse direto (Pi): mesmo corpo e mesma resposta, em fluxo; só a chave e o endereço mudam. */
+  private async repassar(tipo: 'o' | 'a', provedorId: string, resto: string, consulta: string, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    let p: ProvedorPronto
+    try {
+      p = this.opcoes.provedores.pronto(provedorId)
+    } catch (erro) {
+      return this.json(res, 404, erroAnthropic(404, textoDoErro(erro)).corpo)
+    }
+    if (!p.ativo) return this.json(res, 403, erroAnthropic(403, t('ponte.provedorDesligado', { nome: p.nome })).corpo)
+    const metodo = (req.method ?? 'GET').toUpperCase()
+    let bruto: Buffer | undefined
+    if (metodo !== 'GET' && metodo !== 'HEAD') {
+      const pedacos: Buffer[] = []
+      let tamanho = 0
+      for await (const pedaco of req) {
+        tamanho += (pedaco as Buffer).length
+        if (tamanho > 64 * 1024 * 1024) return this.json(res, 413, erroAnthropic(413, 'request too large').corpo)
+        pedacos.push(pedaco as Buffer)
+      }
+      bruto = Buffer.concat(pedacos)
+    }
+    const destino = tipo === 'o' ? `${p.baseUrl}/${resto}${consulta}` : `${urlAnthropic(p.anthropicBaseUrl ?? p.baseUrl, `/${resto}`)}${consulta}`
+    const cabecalhos: Record<string, string> = {}
+    for (const [nome, valor] of Object.entries(req.headers)) {
+      if (valor === undefined || NAO_REPASSAR.has(nome.toLowerCase())) continue
+      cabecalhos[nome.toLowerCase()] = Array.isArray(valor) ? valor.join(', ') : valor
+    }
+    if (tipo === 'a') {
+      if (p.chave) cabecalhos['x-api-key'] = p.chave
+      cabecalhos['anthropic-version'] ??= '2023-06-01'
+    } else if (p.chave) {
+      cabecalhos.authorization = `Bearer ${p.chave}`
+    }
+    if (p.presetId === 'openrouter') {
+      cabecalhos['http-referer'] = 'https://orca.dev/plugins'
+      cabecalhos['x-title'] = 'ARGUS for Orca'
+    }
+    // Chat Completions em JSON: ajusta para servidores que não são a OpenAI.
+    let json: Record<string, unknown> | null = null
+    if (tipo === 'o' && bruto?.length && /json/i.test(cabecalhos['content-type'] ?? 'application/json')) {
+      try {
+        const lido = JSON.parse(bruto.toString('utf8')) as unknown
+        if (lido && typeof lido === 'object' && !Array.isArray(lido)) json = ajustarCorpoOpenAi(lido as Record<string, unknown>, /\/\/api\.openai\.com/i.test(p.baseUrl))
+      } catch {
+        // não é JSON: segue como veio
+      }
+    }
+    this.estado = { ...this.estado, pedidos: this.estado.pedidos + 1, ultimoPedido: Date.now() }
+    const controle = new AbortController()
+    res.on('close', () => {
+      if (!res.writableFinished) controle.abort()
+    })
+    const enviar = (corpo: Buffer | string | undefined): Promise<Response> =>
+      fetch(destino, { method: metodo, headers: cabecalhos, body: corpo === undefined ? undefined : new Uint8Array(typeof corpo === 'string' ? Buffer.from(corpo) : corpo), signal: controle.signal })
+    try {
+      let resposta = await enviar(json ? JSON.stringify(json) : bruto)
+      // Um campo que este servidor não aceita: tira os que o erro cita e tenta uma vez mais.
+      if (json && (resposta.status === 400 || resposta.status === 422)) {
+        const texto = await resposta.text().catch(() => '')
+        const recusados = camposRecusados(texto, json)
+        if (recusados.length) {
+          const corpo = { ...json }
+          for (const c of recusados) {
+            if (c === 'max_completion_tokens' && corpo.max_tokens === undefined) corpo.max_tokens = corpo.max_completion_tokens
+            delete corpo[c]
+          }
+          this.opcoes.log(`ponte (Pi) ${p.nome}: sem ${recusados.join(', ')}`)
+          resposta = await enviar(JSON.stringify(corpo))
+        } else {
+          resposta = new Response(texto, { status: resposta.status, statusText: resposta.statusText, headers: resposta.headers })
+        }
+      }
+      if (resposta.status >= 400) {
+        this.estado = { ...this.estado, ultimoErro: `${resposta.status} ${p.nome}` }
+        this.opcoes.log(`ponte (Pi) ${p.nome}: ${resposta.status} ${resto}`)
+      }
+      const saida: Record<string, string> = {}
+      resposta.headers.forEach((valor, nome) => {
+        if (!['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive'].includes(nome.toLowerCase())) saida[nome] = valor
+      })
+      res.writeHead(resposta.status, saida)
+      if (!resposta.body || metodo === 'HEAD') return void res.end()
+      const leitor = resposta.body.getReader()
+      for (;;) {
+        const { done, value } = await leitor.read()
+        if (done) break
+        if (!res.write(value)) await once(res, 'drain')
+      }
+      res.end()
+    } catch (erro) {
+      if (controle.signal.aborted) return void res.end()
+      const msg = textoDoErro(erro)
+      this.estado = { ...this.estado, ultimoErro: msg }
+      this.opcoes.log(`ponte (Pi) ${p.nome}: ${msg}`)
+      if (!res.headersSent) this.json(res, 502, tipo === 'a' ? erroAnthropic(502, `${p.nome}: ${msg}`).corpo : { error: { message: `${p.nome}: ${msg}`, type: 'upstream_error' } })
       else res.end()
     }
   }

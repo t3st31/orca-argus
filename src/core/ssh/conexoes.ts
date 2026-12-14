@@ -62,6 +62,12 @@ export class ConexaoSsh extends EventEmitter {
   private timer: ReturnType<typeof setTimeout> | null = null
   private ultimoUso = Date.now()
   private fechadoPeloUsuario = false
+  /**
+   * Senha digitada no "Só conectar": fica só na memória desta conexão, para entrar e reconectar
+   * quando a conexão cai. Nunca é gravada nem vai para o log; some quando o servidor a recusa (para
+   * não insistir com senha errada e cair num bloqueio tipo fail2ban) e ao desconectar.
+   */
+  private senhaSessao: string | null = null
 
   constructor(public destino: DestinoSsh) {
     super()
@@ -73,7 +79,27 @@ export class ConexaoSsh extends EventEmitter {
     this.emit('estado', estado)
   }
 
-  /** Conecta (ou reaproveita). `extra.senha` só é usado no "configurar sem senha". */
+  /** Entrou (ou vai reconectar) com a senha digitada, guardada só na memória. */
+  get comSenha(): boolean {
+    return !!this.senhaSessao
+  }
+
+  /**
+   * "Só conectar": entra também com a senha (além das chaves) e a mantém na memória para as
+   * reconexões desta sessão do Orca. Se já está conectado por chave, nem usa a senha.
+   */
+  async conectarComSenha(senha: string): Promise<Client> {
+    if (this.abrindo) await this.abrindo.catch(() => undefined)
+    if (this.cliente && this.estado === 'conectado') return this.cliente
+    this.senhaSessao = senha
+    return this.obterCliente()
+  }
+
+  esquecerSenha(): void {
+    this.senhaSessao = null
+  }
+
+  /** Conecta (ou reaproveita). `extra.senha` abre uma sessão provisória (a do "configurar sem senha"). */
   async obterCliente(extra: AutenticacaoExtra = {}): Promise<Client> {
     this.ultimoUso = Date.now()
     if (this.cliente && this.estado === 'conectado' && !extra.senha) return this.cliente
@@ -93,7 +119,9 @@ export class ConexaoSsh extends EventEmitter {
       clearTimeout(this.timer)
       this.timer = null
     }
-    if (!extra.senha) this.mudar(this.estado === 'reconectando' ? 'reconectando' : 'conectando')
+    const provisoria = !!extra.senha
+    const senha = extra.senha || this.senhaSessao || ''
+    if (!provisoria) this.mudar(this.estado === 'reconectando' ? 'reconectando' : 'conectando')
     const { Client: ClienteSsh } = ssh2()
     const cliente = new ClienteSsh()
     const verificador = new VerificadorDeHost(this.destino.host, this.destino.porta)
@@ -116,8 +144,7 @@ export class ConexaoSsh extends EventEmitter {
     }
     const agente = process.env.SSH_AUTH_SOCK
     if (agente) metodos.push({ type: 'agent', username: this.destino.usuario, agent: agente })
-    if (extra.senha) {
-      const senha = extra.senha
+    if (senha) {
       metodos.push({ type: 'password', username: this.destino.usuario, password: senha })
       metodos.push({
         type: 'keyboard-interactive',
@@ -146,7 +173,7 @@ export class ConexaoSsh extends EventEmitter {
       cliente.once('ready', () => {
         pronto = true
         this.impressaoHost = verificador.ultimo?.impressao
-        if (extra.senha) {
+        if (provisoria) {
           // Sessão provisória só para instalar a chave: não substitui a principal.
           resolve(cliente)
           return
@@ -163,15 +190,18 @@ export class ConexaoSsh extends EventEmitter {
         if (!pronto) {
           const recusa = verificador.ultimo && !verificador.ultimo.aceito ? verificador.ultimo.motivo : undefined
           const final = recusa ? new Error(recusa) : erro
-          if (!extra.senha) {
-            this.mudar(ehErroDeAutenticacao(erro) ? 'sem-acesso' : 'erro', textoDoErro(final))
+          if (!provisoria) {
+            const negado = ehErroDeAutenticacao(erro)
+            // Senha recusada: esquece, para as reconexões não insistirem com ela.
+            if (negado && senha && this.senhaSessao === senha) this.senhaSessao = null
+            this.mudar(negado ? 'sem-acesso' : 'erro', textoDoErro(final))
             this.agendarReconexao(final)
           }
           reject(final)
         }
       })
       cliente.on('close', () => {
-        if (!pronto || extra.senha || this.cliente !== cliente) return
+        if (!pronto || provisoria || this.cliente !== cliente) return
         this.cliente = null
         this.sftpAberto = null
         this.conectadoDesde = undefined
@@ -219,7 +249,9 @@ export class ConexaoSsh extends EventEmitter {
     if (!this.manter && this.cliente && Date.now() - this.ultimoUso > OCIOSO_MS) this.fechar()
   }
 
-  fechar(): void {
+  /** Fecha a sessão. `esquecerSenha`: o usuário desconectou, então a senha digitada some também. */
+  fechar(esquecerSenha = false): void {
+    if (esquecerSenha) this.senhaSessao = null
     this.fechadoPeloUsuario = true
     if (this.timer) {
       clearTimeout(this.timer)

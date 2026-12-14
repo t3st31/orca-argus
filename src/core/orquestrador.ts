@@ -45,6 +45,9 @@ export type Frente = P.FrentePlanejada & {
   workspaceId?: string
   nonce?: string
   blocosVistos?: number
+  /** O prompt do lançamento (para relançar na conta nova quando a conta bate o limite). */
+  prompt?: string
+  relancamentos?: number
 }
 
 export type RegistroParecer = { rodada: number; revisor: string; aprovado: boolean; resumo: string; falhas: P.Falha[] }
@@ -112,6 +115,11 @@ export type Dependencias = {
   avisar?: (titulo: string, corpo: string) => void
   /** `git diff` de um workspace num host SSH (o worker liga às conexões do plugin). */
   diffRemoto?: (hostId: string, caminho: string) => Promise<string>
+  /**
+   * Olha o fim do terminal de um agente: com a mensagem de limite da conta, troca de conta (contas.ts).
+   * `null` quando não há limite; `trocou` diz se o agente pode ser relançado na conta nova.
+   */
+  limiteDeConta?: (dados: { agente: string; terminalId: string; saida: string }) => Promise<{ trocou: boolean; para?: string; motivo?: string } | null>
 }
 
 const CHAVE_MISSOES = 'missoes'
@@ -192,6 +200,11 @@ export class Orquestrador extends EventEmitter {
     if (!evento.terminalId) return
     this.estadosAgente.set(evento.terminalId, evento.state)
     this.acordar.emit(evento.terminalId)
+  }
+
+  /** O terminal é de uma frente de missão em andamento (a missão cuida dele, inclusive do limite de conta). */
+  temTerminal(terminalId: string): boolean {
+    return this.listar().some((m) => !FINAIS.includes(m.estado) && m.frentes.some((f) => f.terminalId === terminalId))
   }
 
   // ---------- ciclo de vida ----------
@@ -599,6 +612,7 @@ export class Orquestrador extends EventEmitter {
     f.estado = 'rodando'
     f.inicio = Date.now()
     f.rota = t('missao.rotaAgente', { agente: m.agente ?? '' })
+    f.prompt = prompt
     this.mudou(m)
     const r = await lancarAgente(ponte, { workspaceId: m.workspaceId ?? '', agente: m.agente ?? '', prompt, isolar })
     f.terminalId = r.terminalId
@@ -633,6 +647,7 @@ export class Orquestrador extends EventEmitter {
     let marcaFim: number | undefined
     let avisou = false
     let falhasLeitura = 0
+    let antes = blocosAntes
     for (;;) {
       if (sinal.aborted) throw erroCancelado()
       const terminalId = f.terminalId!
@@ -650,7 +665,33 @@ export class Orquestrador extends EventEmitter {
         }
       }
       const rel = saida ? extrairRelatorio(saida, f.nonce ?? '') : null
-      const novo = !!rel && rel.blocos > blocosAntes
+      const novo = !!rel && rel.blocos > antes
+      // A conta do agente bateu o limite: com outra conta livre, relança a frente nela; sem, a frente para.
+      if (!novo && saida && this.deps.limiteDeConta) {
+        const limiteConta = await this.deps.limiteDeConta({ agente: f.agente ?? m.agente ?? '', terminalId, saida }).catch(() => null)
+        if (limiteConta?.trocou && f.prompt && (f.relancamentos ?? 0) < 3) {
+          f.relancamentos = (f.relancamentos ?? 0) + 1
+          this.evento(m, t('missao.evContaTrocada', { frente: f.indice + 1, conta: limiteConta.para ?? '' }))
+          await ponte.chamar('terminal.close', { terminalId }).catch(() => undefined)
+          const r = await lancarAgente(ponte, { workspaceId: f.workspaceId ?? m.workspaceId ?? '', agente: f.agente ?? m.agente ?? '', prompt: `${P.CONTINUAR_APOS_LIMITE}\n\n${f.prompt}` })
+          f.terminalId = r.terminalId
+          f.workspaceId = r.workspaceId
+          f.estado = 'rodando'
+          antes = 0
+          marcaFim = undefined
+          avisou = false
+          this.mudou(m)
+          await this.esperar(r.terminalId, 6000, sinal)
+          continue
+        }
+        if (limiteConta) {
+          f.estado = 'falhou'
+          f.erro = t('missao.limiteDaConta', { motivo: limiteConta.trocou ? t('missao.relancamentosEsgotados') : (limiteConta.motivo ?? '') })
+          f.saida = finalDoTerminal(saida)
+          f.fim = Date.now()
+          return
+        }
+      }
       const agora = Date.now()
       if (novo && estado !== 'working') {
         f.saida = rel.texto

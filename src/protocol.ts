@@ -4,7 +4,20 @@ export {}
 
 export type IdiomaUi = 'pt-BR' | 'en' | 'es'
 
-export type PresetPublico = { id: string; nome: string; protocolo: 'openai' | 'anthropic'; baseUrl: string; precisaChave: boolean; site?: string; local?: boolean; anthropic: boolean }
+export type PresetPublico = {
+  id: string
+  nome: string
+  protocolo: 'openai' | 'anthropic'
+  baseUrl: string
+  precisaChave: boolean
+  site?: string
+  local?: boolean
+  anthropic: boolean
+  /** Arquivo do ícone (assets/provedores/…); vazio nos personalizados (o painel gera pelo nome). */
+  icone: string
+}
+
+export type DetalheModeloPublico = { contexto?: number; saidaMax?: number; imagem?: boolean; raciocinio?: boolean }
 
 export type ProvedorPublico = {
   id: string
@@ -13,12 +26,70 @@ export type ProvedorPublico = {
   protocolo: 'openai' | 'anthropic'
   baseUrl: string
   anthropicBaseUrl?: string
+  /** Todos os modelos (até 3000). */
   modelos: string[]
+  totalModelos: number
+  /** Os que aparecem no Orca, nas missões e no Claude Code (o padrão primeiro). */
+  modelosAtivos: string[]
+  /** Adicionados pelo nome (dá para tirar). */
+  modelosManuais: string[]
+  detalhes: Record<string, DetalheModeloPublico>
   modeloPadrao?: string
   ativo: boolean
   temChave: boolean
   padrao: boolean
+  /** Arquivo do ícone dentro do plugin. */
+  icone: string
+  /** Aparece na lista de modelos do Orca (pelo Pi). */
+  noOrca: boolean
   teste?: { ok: boolean; em: number; detalhe?: string; latenciaMs?: number }
+}
+
+/** A lista de modelos do Orca: os provedores do ARGUS entram pelo agente Pi (~/.pi/agent/models.json). */
+export type EstadoPiPublico = {
+  arquivo: string
+  existe: boolean
+  provedores: number
+  modelos: number
+  mudou: boolean
+  erro?: string
+  em: number
+  /** O Pi está entre os agentes do Orca (null: ainda não se sabe). */
+  instalado: boolean | null
+  /** O botão "Instalar o Pi": rodando, ou como terminou da última vez. */
+  instalacao?: InstalacaoPiPublica
+}
+
+export type InstalacaoPiPublica = {
+  rodando: boolean
+  etapa?: 'baixar' | 'instalar' | 'conferir' | 'orca'
+  /** As últimas linhas do instalador oficial, sem cores. */
+  linhas: string[]
+  ok?: boolean
+  /** Por que parou (o painel explica no idioma de agora). */
+  falha?: 'baixar' | 'formato' | 'cancelado' | 'tempo' | 'saida' | 'fora-do-path'
+  /** A mensagem do instalador ou do download, como veio. */
+  detalhe?: string
+  versao?: string
+  comando?: string
+  /** Depois de instalar: o Orca já lista o Pi entre os agentes. */
+  orcaVe?: boolean
+  inicio: number
+  fim?: number
+}
+
+export type JanelaPublica = { usado: number; reiniciaEm?: number }
+export type UsoContaPublico = { status: string; contaLida?: string; sessao?: JanelaPublica; semanal?: JanelaPublica; mensal?: JanelaPublica; plano?: string; erro?: string; atualizadoEm?: number }
+export type ContaPublica = { id: string; rotulo: string; email: string; emUso: boolean; limitadaAte?: number; motivo?: string }
+export type AgenteContasPublico = { agente: 'claude' | 'codex'; contas: ContaPublica[]; sistema: boolean; uso?: UsoContaPublico }
+export type EstadoContasPublico = {
+  ligado: boolean
+  retomar: boolean
+  agentes: AgenteContasPublico[]
+  historico: { em: number; texto: string }[]
+  verificadoEm?: number
+  erro?: string
+  verificando: boolean
 }
 
 export type ConfigClaudeCode = { provedorId: string; modelo: string; modeloRapido?: string; remotos?: boolean }
@@ -36,6 +107,7 @@ export type EstadoGeral = {
   hosts: number
   missoesRodando: number
   claudeCode: ConfigClaudeCode | null
+  pi: EstadoPiPublico
   avisos: string[]
 }
 
@@ -118,6 +190,8 @@ export type HostPublico = {
   manter: boolean
   conectadoDesde?: number
   semSenhaEm?: number
+  /** O plugin entrou com a senha digitada (só na memória, até desconectar). */
+  comSenha?: boolean
   plataforma?: string
   impressaoHost?: string
 }
@@ -140,7 +214,7 @@ declare module 'orca' {
       output: { provedor: ProvedorPublico; teste?: { ok: boolean; detalhe: string; latenciaMs?: number } }
     }
     'provedores.atualizar': {
-      input: { id: string; nome?: string; baseUrl?: string; chave?: string; modeloPadrao?: string; ativo?: boolean; anthropicBaseUrl?: string }
+      input: { id: string; nome?: string; baseUrl?: string; chave?: string; modeloPadrao?: string; ativo?: boolean; anthropicBaseUrl?: string; noOrca?: boolean }
       output: ProvedorPublico
     }
     'provedores.remover': { input: { id: string }; output: null }
@@ -148,6 +222,18 @@ declare module 'orca' {
     'provedores.modelos': { input: { id: string }; output: { modelos: string[] } }
     'provedores.testar': { input: { id: string; modelo?: string }; output: { ok: boolean; detalhe: string; latenciaMs?: number; modeloUsado?: string } }
     'provedores.claudeCode': { input: ConfigClaudeCode; output: ConfigClaudeCode | null }
+    'provedores.ativos': { input: { id: string; ativos: string[] }; output: ProvedorPublico }
+    'provedores.adicionarModelo': { input: { id: string; modelo: string }; output: ProvedorPublico }
+    'provedores.removerModelo': { input: { id: string; modelo: string }; output: ProvedorPublico }
+    'provedores.icone': { input: { id: string }; output: ProvedorPublico }
+    'pi.sincronizar': { output: EstadoPiPublico }
+    'pi.instalar': { output: EstadoPiPublico }
+    'pi.cancelarInstalacao': { output: EstadoPiPublico }
+
+    'contas.estado': { input: { atualizar?: boolean }; output: EstadoContasPublico }
+    'contas.config': { input: { ligado?: boolean; retomar?: boolean }; output: EstadoContasPublico }
+    'contas.usar': { input: { agente: 'claude' | 'codex'; conta: string }; output: EstadoContasPublico }
+    'contas.liberar': { input: { agente: 'claude' | 'codex'; conta: string }; output: EstadoContasPublico }
 
     'orq.contexto': { output: ContextoOrq }
     'orq.config': { input: Partial<ConfigOrq>; output: ConfigOrq }
@@ -162,7 +248,8 @@ declare module 'orca' {
     'orq.abrirTerminal': { input: { terminalId: string }; output: { ok: boolean } }
 
     'hosts.listar': { input: { atualizar?: boolean }; output: { hosts: HostPublico[]; orcaLido: boolean; motivoOrca?: string } }
-    'hosts.conectar': { input: { id: string }; output: HostPublico }
+    /** Com `senha`: entra com ela (só nesta sessão do plugin, nunca gravada) e mantém a conexão. */
+    'hosts.conectar': { input: { id: string; senha?: string }; output: HostPublico }
     'hosts.desconectar': { input: { id: string }; output: null }
     'hosts.manter': { input: { id: string; manter: boolean }; output: null }
     'hosts.adicionar': { input: { nome?: string; host: string; porta?: number; usuario: string }; output: HostPublico }
@@ -192,5 +279,7 @@ declare module 'orca' {
     'semSenha.passo': { id: string; passo: PassoPublico }
     'trabalho.mudou': { trabalho: TrabalhoPublico }
     'geral.mudou': { estado: EstadoGeral }
+    'contas.mudou': { estado: EstadoContasPublico }
+    'provedores.mudou': { provedores: ProvedorPublico[] }
   }
 }

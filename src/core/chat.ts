@@ -1,6 +1,6 @@
 // Conversa com os provedores: API de chat da OpenAI (e as compatíveis) e a Messages API da
 // Anthropic, em streaming. Também lista modelos e testa a chave.
-import type { ProvedorPronto } from './provedores'
+import type { DetalheModelo, ProvedorPronto } from './provedores'
 import { erroCancelado, foiCancelado, textoDoErro } from './util'
 import { t } from '../i18n'
 
@@ -31,7 +31,7 @@ export class ErroProvedor extends Error {
 
 const VERSAO_ANTHROPIC = '2023-06-01'
 
-function urlAnthropic(base: string, caminho: string): string {
+export function urlAnthropic(base: string, caminho: string): string {
   const b = base.replace(/\/+$/, '')
   return /\/v1$/.test(b) ? `${b}${caminho}` : `${b}/v1${caminho}`
 }
@@ -289,41 +289,83 @@ export async function conversar(p: ProvedorPronto, modelo: string, mensagens: Me
   return p.protocolo === 'anthropic' ? conversarAnthropic(p, modelo, mensagens, opcoes) : conversarOpenAi(p, modelo, mensagens, opcoes)
 }
 
-/** Lista os modelos que o provedor oferece (quando ele tem a rota /models). */
-export async function listarModelos(p: ProvedorPronto, signal?: AbortSignal): Promise<string[]> {
+const inteiro = (...valores: unknown[]): number | undefined => {
+  for (const v of valores) {
+    const n = typeof v === 'string' ? Number(v) : v
+    if (typeof n === 'number' && Number.isFinite(n) && n > 0) return Math.round(n)
+  }
+  return undefined
+}
+
+/** O que as rotas /models costumam contar de cada modelo (OpenRouter, Groq, Mistral, vLLM, Together, Anthropic…). */
+export function detalheDoItem(m: Record<string, unknown>): DetalheModelo {
+  const o = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
+  const lista = (v: unknown): string[] => (Array.isArray(v) ? v.map((x) => String(x).toLowerCase()) : [])
+  const arq = o(m.architecture)
+  const topo = o(m.top_provider)
+  const cap = o(m.capabilities)
+  const entradas = [...lista(arq.input_modalities), ...lista(m.input_modalities), ...lista(m.modalities)]
+  const parametros = lista(m.supported_parameters)
+  const d: DetalheModelo = {}
+  const contexto = inteiro(m.context_length, m.context_window, m.max_context_length, m.max_model_len, m.max_input_tokens, m.input_token_limit, m.inputTokenLimit, topo.context_length)
+  const saida = inteiro(topo.max_completion_tokens, m.max_completion_tokens, m.max_output_tokens, m.output_token_limit, m.outputTokenLimit, m.max_tokens)
+  if (contexto) d.contexto = contexto
+  if (saida && (!contexto || saida <= contexto)) d.saidaMax = saida
+  if (entradas.includes('image') || cap.vision === true || m.supports_vision === true || m.vision === true) d.imagem = true
+  if (parametros.some((x) => x === 'reasoning' || x === 'include_reasoning' || x === 'reasoning_effort') || cap.reasoning === true || cap.thinking === true || m.supports_reasoning === true)
+    d.raciocinio = true
+  return d
+}
+
+/** Lista os modelos que o provedor oferece (quando ele tem a rota /models), com o que ela conta de cada um. */
+export async function listarModelosComDetalhes(p: ProvedorPronto, signal?: AbortSignal): Promise<{ modelos: string[]; detalhes: Record<string, DetalheModelo> }> {
   const url = p.protocolo === 'anthropic' ? urlAnthropic(p.baseUrl, '/models?limit=1000') : `${p.baseUrl}/models`
   const { resposta, parar } = await chamar(url, { method: 'GET', headers: cabecalhos(p) }, signal, 30_000)
   try {
     if (!resposta.ok) throw erroHttp(resposta.status, await resposta.text().catch(() => ''), p)
-    const j = (await resposta.json()) as { data?: { id?: string; name?: string }[]; models?: { id?: string; name?: string; model?: string }[] }
-    const itens = j.data ?? j.models ?? []
-    const ids = itens
-      .map((m) => (m as { id?: string }).id ?? (m as { model?: string }).model ?? m.name ?? '')
-      .map((id) => id.replace(/^models\//, ''))
-      .filter(Boolean)
+    const j = (await resposta.json()) as { data?: Record<string, unknown>[]; models?: Record<string, unknown>[] }
+    const itens = (Array.isArray(j.data) ? j.data : Array.isArray(j.models) ? j.models : []).filter((m) => m && typeof m === 'object')
     // Fora os que não conversam (embeddings, áudio, imagem, moderação).
     const naoChat = /(embed|embedding|whisper|tts|dall-e|moderation|image|audio|transcribe|rerank|realtime|search-preview)/i
-    return [...new Set(ids.filter((id) => !naoChat.test(id)))].sort()
+    const detalhes: Record<string, DetalheModelo> = {}
+    const ids: string[] = []
+    for (const m of itens) {
+      const id = String(m.id ?? m.model ?? m.name ?? '').replace(/^models\//, '').trim()
+      if (!id || naoChat.test(id)) continue
+      ids.push(id)
+      const d = detalheDoItem(m)
+      if (Object.keys(d).length) detalhes[id] = d
+    }
+    return { modelos: [...new Set(ids)].sort(), detalhes }
   } finally {
     parar()
   }
 }
 
+export async function listarModelos(p: ProvedorPronto, signal?: AbortSignal): Promise<string[]> {
+  return (await listarModelosComDetalhes(p, signal)).modelos
+}
+
 /** Testa o provedor de ponta a ponta: lista modelos (se der) e pede uma resposta curta. */
-export async function testarProvedor(p: ProvedorPronto, modelo?: string, signal?: AbortSignal): Promise<{ ok: boolean; detalhe: string; latenciaMs?: number; modelos?: string[]; modeloUsado?: string }> {
+export async function testarProvedor(
+  p: ProvedorPronto,
+  modelo?: string,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; detalhe: string; latenciaMs?: number; modelos?: string[]; detalhes?: Record<string, DetalheModelo>; modeloUsado?: string }> {
   let modelos: string[] | undefined
+  let detalhes: Record<string, DetalheModelo> | undefined
   try {
-    modelos = await listarModelos(p, signal)
+    ;({ modelos, detalhes } = await listarModelosComDetalhes(p, signal))
   } catch (erro) {
     if (erro instanceof ErroProvedor && erro.tipo === 'chave') return { ok: false, detalhe: erro.message }
     // muitos provedores não têm /models: segue para o teste de chat
   }
   const escolhido = modelo || p.modeloPadrao || p.modelos[0] || modelos?.[0]
-  if (!escolhido) return { ok: false, detalhe: t('provedor.semModelo', { nome: p.nome }), modelos }
+  if (!escolhido) return { ok: false, detalhe: t('provedor.semModelo', { nome: p.nome }), modelos, detalhes }
   try {
     const r = await conversar(p, escolhido, [{ role: 'user', content: 'Reply with exactly: OK' }], { maxTokens: 64, signal, ociosoMs: 60_000 })
-    return { ok: true, detalhe: r.texto.trim().slice(0, 80) || '(vazio)', latenciaMs: r.duracaoMs, modelos, modeloUsado: escolhido }
+    return { ok: true, detalhe: r.texto.trim().slice(0, 80) || '(vazio)', latenciaMs: r.duracaoMs, modelos, detalhes, modeloUsado: escolhido }
   } catch (erro) {
-    return { ok: false, detalhe: textoDoErro(erro), modelos, modeloUsado: escolhido }
+    return { ok: false, detalhe: textoDoErro(erro), modelos, detalhes, modeloUsado: escolhido }
   }
 }

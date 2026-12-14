@@ -1,6 +1,6 @@
 // O painel Hosts com um worker de mentira: o aviso dos hosts que pedem senha, o "senha uma vez
 // só" (passos ao vivo, senha apagada no fim, o clique que falta no Orca) e a cópia entre hosts.
-import { assert, mockHost, mount, test } from 'orca/testing'
+import { assert, hostError, mockHost, mount, test } from 'orca/testing'
 import * as hosts from './hosts'
 import type { EntradaPublica, HostPublico } from './protocol'
 
@@ -68,10 +68,13 @@ test('senha uma vez só: passos ao vivo, senha apagada e o clique que falta no O
   assert.ok(view.find({ text: contem('Hosts que pedem senha toda vez') }), view.summary().join('\n'))
   assert.ok(view.find({ text: contem('Pede senha') }))
 
-  await view.press({ role: 'button', text: 'Senha uma vez só' })
+  // O host pede senha e o plugin não entrou: o campo já aparece aberto, sem procurar botão.
+  assert.ok(view.find({ text: contem('Este servidor pede senha (root)') }), view.summary().join('\n'))
+  // (o botão que abre o formulário fica só no host que já entra: o "build")
+  assert.equal(view.findAll({ role: 'button', text: 'Senha uma vez só' }).length, 1)
   await view.type({ label: 'Senha do servidor' }, 'senha-do-vps')
   await view.toggle({ label: 'Também impedir que o servidor derrube conexões paradas' })
-  await view.press({ role: 'button', text: 'Configurar' })
+  await view.press({ role: 'button', text: 'Entrar e configurar sem senha' })
 
   assert.ok(view.find({ text: contem('Pronto: este host entra sem senha') }), view.summary().join('\n'))
   assert.ok(view.find({ text: contem('Falta um clique no Orca') }))
@@ -119,6 +122,60 @@ test('arquivos: navega, marca e copia do VPS para o build (servidor para servido
 
   await view.post('trabalho.mudou', { trabalho: { id: 'job-1', tipo: 'copy', estado: 'ok', inicio: Date.now() - 2000, fim: Date.now(), resultado: 'Copiado para build:/srv/backup/app (4 KB).', titulo: 'VPS:/root/app → build:/srv/backup' } })
   assert.ok(view.find({ text: /Copiado para build/ }), view.summary().join('\n'))
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('sem acesso por chave: o erro vira explicação e "Só conectar" entra com a senha', async () => {
+  const SEM_ACESSO: HostPublico = {
+    id: 'man:vps',
+    nome: 'Servidor do projeto',
+    origem: 'manual',
+    host: '203.0.113.9',
+    porta: 22,
+    usuario: 'deploy',
+    estado: 'sem-acesso',
+    erro: 'All configured authentication methods failed',
+    manter: false
+  }
+  let lista: HostPublico[] = [LOCAL, SEM_ACESSO]
+  let tentativas = 0
+  const host = mockHost({
+    requests: {
+      'geral.idioma': null,
+      'hosts.listar': () => ({ hosts: lista, orcaLido: true }),
+      'arquivos.trabalhos': [],
+      'hosts.conectar': (input) => {
+        tentativas++
+        if (input.senha !== 'senha-certa') throw hostError('action_failed', 'O servidor recusou a senha. Confira a senha e o usuário.')
+        const { erro: _erro, ...semErro } = SEM_ACESSO
+        const conectado: HostPublico = { ...semErro, estado: 'conectado', comSenha: true, conectadoDesde: Date.now() }
+        lista = [LOCAL, conectado]
+        return conectado
+      }
+    }
+  })
+  const view = await mount(hosts, { host, locale: 'en' })
+  // Not the raw ssh2 text: what happened and what to do.
+  assert.ok(view.find({ text: contem('The server refused key sign-in') }), view.summary().join('\n'))
+  assert.equal(view.find({ text: contem('All configured authentication methods failed') }), null)
+  assert.ok(view.find({ text: contem('This server asks for a password (deploy)') }))
+  assert.equal(view.find({ role: 'button', text: 'Just connect now' })?.disabled, true, 'needs the password first')
+
+  await view.type({ label: 'Server password' }, 'errada')
+  await view.press({ role: 'button', text: 'Just connect now' })
+  assert.ok(view.find({ text: contem('O servidor recusou a senha') }), view.summary().join('\n'))
+  assert.equal(view.valueOf({ label: 'Server password' }), '', 'the password is cleared after each try')
+
+  await view.type({ label: 'Server password' }, 'senha-certa')
+  await view.press({ role: 'button', text: 'Just connect now' })
+  assert.equal(tentativas, 2)
+  assert.ok(view.find({ text: 'Connected' }), view.summary().join('\n'))
+  assert.ok(view.find({ text: 'Signed in with the password (this session only)' }))
+  assert.equal(view.find({ text: contem('This server asks for a password') }), null, 'connected: the form closes')
+  assert.equal(JSON.stringify(view.persisted).includes('senha-certa'), false)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])

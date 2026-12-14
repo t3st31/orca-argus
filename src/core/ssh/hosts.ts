@@ -40,13 +40,15 @@ export type HostInfo = {
   conectadoDesde?: number
   /** Quando o "senha uma vez só" foi concluído neste host. */
   semSenhaEm?: number
+  /** O plugin entrou com a senha digitada (guardada só na memória, até desconectar). */
+  comSenha?: boolean
   plataforma?: string
   impressaoHost?: string
 }
 
 export type HostManual = { id: string; nome: string; host: string; porta: number; usuario: string; identityFile?: string }
 
-type Registro = Omit<HostInfo, 'estado' | 'erro' | 'manter' | 'conectadoDesde' | 'semSenhaEm' | 'plataforma' | 'impressaoHost'> & {
+type Registro = Omit<HostInfo, 'estado' | 'erro' | 'manter' | 'conectadoDesde' | 'semSenhaEm' | 'comSenha' | 'plataforma' | 'impressaoHost'> & {
   destino?: DestinoSsh
 }
 
@@ -341,6 +343,7 @@ export class RegistroHosts extends EventEmitter {
       manter: this.manter.has(r.id),
       conectadoDesde: c?.conectadoDesde,
       semSenhaEm: this.semSenha[r.id],
+      ...(c?.comSenha ? { comSenha: true } : {}),
       plataforma: c?.plataforma,
       impressaoHost: c?.impressaoHost
     }
@@ -384,15 +387,21 @@ export class RegistroHosts extends EventEmitter {
     return { tipo: 'ssh', conexao: this.conexao(id) }
   }
 
-  async conectar(id: string): Promise<HostInfo> {
+  /**
+   * Conecta o plugin a este host. Com `senha`, entra também por senha (o "Só conectar") e a guarda
+   * só na memória, para reconectar se cair, até desconectar ou fechar o Orca.
+   */
+  async conectar(id: string, extra: { senha?: string } = {}): Promise<HostInfo> {
     const c = this.conexao(id)
-    await c.obterCliente()
+    if (extra.senha) await c.conectarComSenha(extra.senha)
+    else await c.obterCliente()
     await c.detectarPlataforma().catch(() => undefined)
+    this.emit('mudou')
     return this.obter(id)!
   }
 
   desconectar(id: string): void {
-    this.conexoes.get(id)?.fechar()
+    this.conexoes.get(id)?.fechar(true)
     this.emit('mudou')
   }
 
@@ -566,9 +575,11 @@ export class RegistroHosts extends EventEmitter {
     if (!destino.identityFile && !chave.padrao) destino.identityFile = chave.caminho
     this.semSenha[id] = Date.now()
     await this.opcoes.armazenamento.set(CHAVE_SEM_SENHA, this.semSenha)
-    // A conexão do plugin passa a entrar por chave.
-    conexao.fechar()
+    // A conexão do plugin passa a entrar por chave (a senha digitada, se havia, não serve mais), já.
+    conexao.fechar(true)
     if (this.manter.has(id)) conexao.definirManter(true)
+    else await conexao.obterCliente().catch(() => undefined)
+    await conexao.detectarPlataforma().catch(() => undefined)
     await this.atualizar()
     const info = this.obter(id)
     return { ok: true, passos, chave: chave.caminho, reconectarNoOrca: !!info?.orcaId && (info.orcaPedeSenha === true || info.orcaConectado !== true) }

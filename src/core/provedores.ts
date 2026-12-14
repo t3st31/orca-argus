@@ -3,6 +3,7 @@
 // sistema (secrets do Orca, criptografado); o resto fica no storage do plugin.
 import { comoTexto, ehObjeto, novoId } from './util'
 import { t } from '../i18n'
+import { iconeAutomatico, lerIcone, proximoIcone } from '../icones'
 
 export type Protocolo = 'openai' | 'anthropic'
 
@@ -325,6 +326,9 @@ export const PRESETS: Preset[] = [
   }
 ]
 
+/** O que a rota /models conta de cada modelo (quando conta). */
+export type DetalheModelo = { contexto?: number; saidaMax?: number; imagem?: boolean; raciocinio?: boolean }
+
 export type Provedor = {
   id: string
   presetId: string
@@ -332,12 +336,47 @@ export type Provedor = {
   protocolo: Protocolo
   baseUrl: string
   anthropicBaseUrl?: string
+  /** Todos os modelos que o provedor oferece (os da rota /models e os adicionados à mão). */
   modelos: string[]
+  /** Os que aparecem no Orca, nas missões e no Claude Code. */
+  modelosAtivos?: string[]
+  /** Adicionados pelo nome: ficam mesmo quando a rota /models não os lista. */
+  modelosManuais?: string[]
+  /** A pessoa já escolheu os ativos: uma nova busca de modelos não marca os novos sozinha. */
+  modelosEditados?: boolean
+  detalhes?: Record<string, DetalheModelo>
   modeloPadrao?: string
   ativo: boolean
   criadoEm: number
+  /** `marca:<chave>` ou `gerado:<letra>:<cor>` (src/icones.ts). */
+  icone?: string
+  /** Escolhido no "Trocar ícone": não muda mais sozinho com o nome. */
+  iconeManual?: boolean
+  /** Aparece na lista de modelos do Orca (pelo Pi). Padrão: sim. */
+  noOrca?: boolean
   /** Resultado do último teste. */
   teste?: { ok: boolean; em: number; detalhe?: string; latenciaMs?: number }
+}
+
+/** Até quantos modelos ficam todos ativos sozinhos; acima disso, só o padrão (a pessoa escolhe o resto). */
+export const LIMITE_ATIVOS_AUTOMATICOS = 40
+
+/** Os modelos ativos de um provedor (o padrão vem primeiro). */
+export function modelosAtivos(p: Pick<Provedor, 'modelos' | 'modelosAtivos' | 'modeloPadrao'>): string[] {
+  let lista: string[]
+  if (p.modelosAtivos) lista = [...p.modelosAtivos]
+  else {
+    // Ninguém escolheu ainda: poucos modelos entram todos; muitos, só o padrão (ou o primeiro).
+    lista = p.modelos.length <= LIMITE_ATIVOS_AUTOMATICOS ? [...p.modelos] : []
+    if (p.modeloPadrao && !lista.includes(p.modeloPadrao)) lista.unshift(p.modeloPadrao)
+    if (!lista.length && p.modelos[0]) lista.push(p.modelos[0])
+  }
+  return p.modeloPadrao && lista.includes(p.modeloPadrao) ? [p.modeloPadrao, ...lista.filter((m) => m !== p.modeloPadrao)] : lista
+}
+
+/** Junta os modelos de uma busca com os adicionados à mão, sem repetir, em ordem. */
+function juntarModelos(...listas: (readonly string[] | undefined)[]): string[] {
+  return [...new Set(listas.flatMap((l) => l ?? []).map((m) => m.trim()).filter(Boolean))].sort()
 }
 
 /** O que o resto do plugin usa para chamar o provedor (com a chave já lida). */
@@ -376,23 +415,47 @@ export class RegistroProvedores {
   /** Chaves em memória: o hook de lançamento tem 2 s e não pode esperar o cofre. */
   private chaves = new Map<string, string>()
   private carregado = false
+  /** Chamado depois de cada mudança salva (o worker sincroniza o Pi do Orca). */
+  aoMudar: (() => void) | null = null
 
   constructor(private readonly armazenamento: Armazenamento, private readonly cofre: Cofre) {}
 
   async carregar(): Promise<void> {
     const bruto = await this.armazenamento.get(CHAVE_LISTA)
-    this.lista = Array.isArray(bruto) ? (bruto.filter(ehObjeto) as Provedor[]).map((p) => ({ ...p, modelos: Array.isArray(p.modelos) ? p.modelos : [] })) : []
+    const texto = (v: unknown): v is string => typeof v === 'string' && !!v.trim()
+    this.lista = Array.isArray(bruto)
+      ? (bruto.filter(ehObjeto) as Provedor[]).map((p) => ({
+          ...p,
+          modelos: Array.isArray(p.modelos) ? p.modelos.filter(texto) : [],
+          modelosAtivos: Array.isArray(p.modelosAtivos) ? p.modelosAtivos.filter(texto) : undefined,
+          modelosManuais: Array.isArray(p.modelosManuais) ? p.modelosManuais.filter(texto) : undefined,
+          detalhes: ehObjeto(p.detalhes) ? (p.detalhes as Record<string, DetalheModelo>) : undefined
+        }))
+      : []
     this.padrao = comoTexto(await this.armazenamento.get(CHAVE_PADRAO))
     for (const p of this.lista) {
       const chave = await this.cofre.get(segredo(p.id)).catch(() => null)
       if (chave) this.chaves.set(p.id, chave)
     }
+    // Provedores de antes dos ícones: cada um ganha o seu, na ordem em que foram criados.
+    let mudou = false
+    for (const p of [...this.lista].sort((a, b) => (a.criadoEm ?? 0) - (b.criadoEm ?? 0))) {
+      if (lerIcone(p.icone)) continue
+      p.icone = iconeAutomatico(p, this.iconesDosOutros(p.id))
+      mudou = true
+    }
     this.carregado = true
+    if (mudou) await this.salvar()
+  }
+
+  private iconesDosOutros(id: string): string[] {
+    return this.lista.filter((x) => x.id !== id && x.icone).map((x) => x.icone as string)
   }
 
   private async salvar(): Promise<void> {
     await this.armazenamento.set(CHAVE_LISTA, this.lista)
     await this.armazenamento.set(CHAVE_PADRAO, this.padrao)
+    if (this.carregado) this.aoMudar?.()
   }
 
   listar(): (Provedor & { temChave: boolean; padrao: boolean })[] {
@@ -445,7 +508,7 @@ export class RegistroProvedores {
     if (!p) p = this.obter(this.idPadrao())
     if (!p) throw new Error(t('provedor.nenhum'))
     // "provedor/modelo" com provedor desconhecido: o texto inteiro pode ser um modelo do OpenRouter.
-    const modeloFinal = (nomeProv && !this.achar(nomeProv) ? `${nomeProv}/${modelo}` : modelo) || p.modeloPadrao || p.modelos[0]
+    const modeloFinal = (nomeProv && !this.achar(nomeProv) ? `${nomeProv}/${modelo}` : modelo) || p.modeloPadrao || modelosAtivos(p)[0] || p.modelos[0]
     if (!modeloFinal) throw new Error(t('provedor.semModelo', { nome: p.nome }))
     return { provedor: this.pronto(p.id), modelo: modeloFinal }
   }
@@ -468,6 +531,7 @@ export class RegistroProvedores {
     const chave = dados.chave?.trim() ?? ''
     if (preset.precisaChave && !chave) throw new Error(t('provedor.chaveObrigatoria'))
     const repetidos = this.lista.filter((p) => p.presetId === preset.id).length
+    const modeloPadrao = dados.modeloPadrao?.trim() || undefined
     const p: Provedor = {
       id: novoId(preset.id),
       presetId: preset.id,
@@ -475,11 +539,14 @@ export class RegistroProvedores {
       protocolo,
       baseUrl,
       anthropicBaseUrl: dados.anthropicBaseUrl ? normalizarBaseUrl(dados.anthropicBaseUrl) : protocolo === 'anthropic' ? baseUrl : preset.anthropicBaseUrl,
-      modelos: [...new Set([...(dados.modelos ?? []), ...preset.modelos])].filter(Boolean),
-      modeloPadrao: dados.modeloPadrao?.trim() || undefined,
+      // O modelo digitado no cadastro conta como adicionado à mão: fica mesmo que /models não o liste.
+      modelos: juntarModelos(dados.modelos, preset.modelos, modeloPadrao ? [modeloPadrao] : []),
+      modelosManuais: modeloPadrao ? [modeloPadrao] : undefined,
+      modeloPadrao,
       ativo: true,
       criadoEm: Date.now()
     }
+    p.icone = iconeAutomatico(p, this.iconesDosOutros(p.id))
     if (chave) {
       await this.cofre.set(segredo(p.id), chave)
       this.chaves.set(p.id, chave)
@@ -490,9 +557,13 @@ export class RegistroProvedores {
     return p
   }
 
-  async atualizar(id: string, mudancas: Partial<Pick<Provedor, 'nome' | 'baseUrl' | 'anthropicBaseUrl' | 'modeloPadrao' | 'ativo' | 'modelos' | 'teste'>> & { chave?: string }): Promise<Provedor> {
+  async atualizar(
+    id: string,
+    mudancas: Partial<Pick<Provedor, 'nome' | 'baseUrl' | 'anthropicBaseUrl' | 'modeloPadrao' | 'ativo' | 'modelos' | 'detalhes' | 'teste' | 'noOrca'>> & { chave?: string }
+  ): Promise<Provedor> {
     const p = this.obter(id)
     if (!p) throw new Error(t('provedor.naoEncontrado', { ref: id }))
+    const identidade = `${p.nome}|${p.baseUrl}`
     if (mudancas.nome !== undefined && mudancas.nome.trim()) p.nome = mudancas.nome.trim()
     if (mudancas.baseUrl !== undefined) {
       const url = normalizarBaseUrl(mudancas.baseUrl)
@@ -501,11 +572,31 @@ export class RegistroProvedores {
       // Provedor no formato Anthropic: o endereço Anthropic acompanha a URL base.
       if (p.protocolo === 'anthropic' && (!p.anthropicBaseUrl || p.anthropicBaseUrl === antiga)) p.anthropicBaseUrl = p.baseUrl
     }
+    // Outro nome ou endereço pode ser outra marca (ou outra inicial), a menos que a pessoa tenha escolhido.
+    if (!p.iconeManual && `${p.nome}|${p.baseUrl}` !== identidade) p.icone = iconeAutomatico(p, this.iconesDosOutros(p.id))
     if (mudancas.anthropicBaseUrl !== undefined)
       p.anthropicBaseUrl = mudancas.anthropicBaseUrl ? normalizarBaseUrl(mudancas.anthropicBaseUrl) : p.protocolo === 'anthropic' ? p.baseUrl : undefined
-    if (mudancas.modeloPadrao !== undefined) p.modeloPadrao = mudancas.modeloPadrao.trim() || undefined
     if (mudancas.ativo !== undefined) p.ativo = mudancas.ativo
-    if (mudancas.modelos !== undefined) p.modelos = [...new Set(mudancas.modelos.filter(Boolean))].sort()
+    if (mudancas.noOrca !== undefined) p.noOrca = mudancas.noOrca
+    if (mudancas.modelos !== undefined) {
+      const ativosAntes = modelosAtivos(p)
+      p.modelos = juntarModelos(mudancas.modelos, p.modelosManuais)
+      // Escolha da pessoa: fica o que ainda existe. Sem escolha: a regra automática na lista nova.
+      if (p.modelosEditados) p.modelosAtivos = ativosAntes.filter((m) => p.modelos.includes(m))
+      else p.modelosAtivos = undefined
+    }
+    if (mudancas.detalhes !== undefined) p.detalhes = { ...p.detalhes, ...mudancas.detalhes }
+    if (mudancas.modeloPadrao !== undefined) {
+      p.modeloPadrao = mudancas.modeloPadrao.trim() || undefined
+      // O padrão escolhido entra nos ativos (e na lista, se veio digitado).
+      if (p.modeloPadrao) {
+        if (!p.modelos.includes(p.modeloPadrao)) {
+          p.modelosManuais = juntarModelos(p.modelosManuais, [p.modeloPadrao])
+          p.modelos = juntarModelos(p.modelos, [p.modeloPadrao])
+        }
+        if (p.modelosAtivos && !p.modelosAtivos.includes(p.modeloPadrao)) p.modelosAtivos = [p.modeloPadrao, ...p.modelosAtivos]
+      }
+    }
     if (mudancas.teste !== undefined) p.teste = mudancas.teste
     if (mudancas.chave !== undefined) {
       const chave = mudancas.chave.trim()
@@ -517,6 +608,61 @@ export class RegistroProvedores {
         this.chaves.delete(id)
       }
     }
+    await this.salvar()
+    return p
+  }
+
+  /**
+   * Os modelos que aparecem no Orca, nas missões e no Claude Code. O padrão segue os ativos: se ele
+   * sai, o primeiro ativo vira o padrão.
+   */
+  async definirAtivos(id: string, ativos: string[]): Promise<Provedor> {
+    const p = this.obter(id)
+    if (!p) throw new Error(t('provedor.naoEncontrado', { ref: id }))
+    const pedidos = new Set(ativos.map((m) => m.trim()).filter(Boolean))
+    p.modelosAtivos = p.modelos.filter((m) => pedidos.has(m))
+    p.modelosEditados = true
+    if (p.modelosAtivos.length && (!p.modeloPadrao || !p.modelosAtivos.includes(p.modeloPadrao))) p.modeloPadrao = p.modelosAtivos[0]
+    await this.salvar()
+    return p
+  }
+
+  /** Um modelo pelo nome (o provedor pode não listá-lo em /models): entra já ativo. */
+  async adicionarModelo(id: string, modelo: string): Promise<Provedor> {
+    const p = this.obter(id)
+    if (!p) throw new Error(t('provedor.naoEncontrado', { ref: id }))
+    const m = modelo.trim()
+    if (!m || /\s/.test(m) || m.length > 200) throw new Error(t('provedor.modeloInvalido'))
+    const ativos = modelosAtivos(p)
+    if (!p.modelos.includes(m)) p.modelosManuais = juntarModelos(p.modelosManuais, [m])
+    p.modelos = juntarModelos(p.modelos, [m])
+    p.modelosAtivos = ativos.includes(m) ? ativos : [...ativos, m]
+    p.modelosEditados = true
+    if (!p.modeloPadrao) p.modeloPadrao = m
+    await this.salvar()
+    return p
+  }
+
+  /** Tira um modelo adicionado à mão (os da rota /models voltam a cada busca: esses só se desmarcam). */
+  async removerModelo(id: string, modelo: string): Promise<Provedor> {
+    const p = this.obter(id)
+    if (!p) throw new Error(t('provedor.naoEncontrado', { ref: id }))
+    const ativos = modelosAtivos(p)
+    p.modelosManuais = (p.modelosManuais ?? []).filter((x) => x !== modelo)
+    p.modelos = p.modelos.filter((x) => x !== modelo)
+    p.modelosAtivos = ativos.filter((x) => x !== modelo)
+    p.modelosEditados = true
+    if (p.modeloPadrao === modelo) p.modeloPadrao = p.modelosAtivos[0]
+    await this.salvar()
+    return p
+  }
+
+  /** O botão "Trocar ícone": o próximo do ciclo que nenhum outro provedor usa. */
+  async trocarIcone(id: string): Promise<Provedor> {
+    const p = this.obter(id)
+    if (!p) throw new Error(t('provedor.naoEncontrado', { ref: id }))
+    p.icone = proximoIcone(p, p.icone, this.iconesDosOutros(p.id))
+    p.iconeManual = true
     await this.salvar()
     return p
   }

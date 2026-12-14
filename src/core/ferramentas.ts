@@ -5,7 +5,7 @@ import type { FerramentaMcp, ResultadoFerramenta } from './mcp'
 import type { RegistroHosts } from './ssh/hosts'
 import { copiar, escreverArquivo, executar, lerArquivo, listar } from './ssh/arquivos'
 import type { Orquestrador, Missao } from './orquestrador'
-import type { RegistroProvedores } from './provedores'
+import { modelosAtivos, type RegistroProvedores } from './provedores'
 import { lerTerminal, enviarAoAgente, type AgenteInstalado, type PonteOrca } from './orcaAgentes'
 import { cortar, erroCancelado, formatarBytes, novoId, textoDoErro } from './util'
 
@@ -155,7 +155,7 @@ export function criarFerramentas(deps: DepsFerramentas): FerramentaMcp[] {
   const ferramentas: FerramentaMcp[] = [
     {
       nome: 'argus_providers',
-      descricao: 'List the external model providers configured in ARGUS (name, protocol, default model and known models). Use the "provider/model" form in other ARGUS tools.',
+      descricao: 'List the external model providers configured in ARGUS (name, protocol, default model and the models turned on for use). Use the "provider/model" form in other ARGUS tools.',
       esquema: { type: 'object', properties: {}, additionalProperties: false },
       executar: async () =>
         json(
@@ -167,7 +167,7 @@ export function criarFerramentas(deps: DepsFerramentas): FerramentaMcp[] {
             default: p.padrao,
             has_key: p.temChave,
             default_model: p.modeloPadrao,
-            models: p.modelos.slice(0, 200)
+            models: modelosAtivos(p).slice(0, 200)
           }))
         )
     },

@@ -4,8 +4,10 @@
   "id": "argus",
   "name": "ARGUS",
   "version": "1.0.0",
-  "description": "Orchestration and subagents for Orca: missions that plan, run agents in parallel, review and merge; 30+ external model providers (also for Claude Code); SSH hosts that stay connected, sign in with a key after one password, and copy files and folders between each other.",
+  "description": "Orchestration and subagents for Orca: missions that plan, run agents in parallel, review and merge; 30+ external model providers in Orca's model picker (through Pi) and in Claude Code; automatic account switching when one hits its limit; SSH hosts that stay connected, sign in with a key after one password, and copy files and folders between each other.",
   "license": "MIT",
+  "repository": "https://github.com/t3st31/orca-argus",
+  "homepage": "https://github.com/t3st31/orca-argus#readme",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.png",
@@ -90,15 +92,35 @@
     ]
   },
   "capabilities": [
-    { "kind": "storage:own" },
-    { "kind": "secrets:own" },
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" },
-    { "kind": "workspace:create" },
-    { "kind": "agent:read" },
-    { "kind": "agent:launch" },
-    { "kind": "terminal:read" },
-    { "kind": "terminal:send" },
-    { "kind": "notifications:show" }
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "workspace:create"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "agent:launch"
+    },
+    {
+      "kind": "terminal:read"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "notifications:show"
+    }
   ]
 }

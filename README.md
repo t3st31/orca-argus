@@ -40,7 +40,28 @@ OpenAI, OpenRouter, DeepSeek, Gemini, Groq, xAI, Mistral, Moonshot, Z.ai, MiniMa
 Fireworks, Cerebras, NVIDIA, Perplexity, Ollama, LM Studio and vLLM. Any OpenAI- or
 Anthropic-compatible API works too.
 
-Keys go to the plugin's encrypted secrets file in Orca and are never shown again.
+Keys go to the plugin's encrypted secrets file in Orca and are never shown again. Known brands get
+their logo; every other provider gets its own letter icon, different from the others (**Change icon**
+picks another one).
+
+**Choose the models.** A provider can list hundreds of models. Open **Models** on its card to
+search them, turn them all off, and turn on only the ones you want. A model the provider does not
+list can be added by name. Only the models that are on show up in Orca, in missions and in Claude
+Code.
+
+**In Orca's model picker.** The providers show up in Orca's own agent and model picker, under the
+**Pi** agent, as "Provider · model". Pick Pi in the picker to use them. They sit under Pi because the
+icon column of the picker is Orca's fixed list of agent programs: Orca does not accept agents from
+plugins yet (the `agentHarnesses` contribution point is still reserved), and Pi is the agent that
+reads custom providers. ARGUS writes its providers to Pi's `~/.pi/agent/models.json` as entries
+named `argus-orca-*`. The file holds a token made for each provider, never your key: Pi calls the
+local bridge, which adds the key from the vault. ARGUS changes only its own entries and keeps a
+copy of the original file next to it (`models.json.argus-orca.bak`) before its first write.
+
+**No Pi yet?** The Providers tab says so and offers **Install Pi**. ARGUS then downloads Pi's
+official installer from [pi.dev](https://pi.dev) and runs it without questions, using the answers
+the installer suggests: it installs Node.js if it is missing and adds Pi to your PATH. Progress
+shows on the tab. When it ends, open Orca's agent picker: Pi appears with your providers' models.
 
 **Claude Code with another provider.** Choose a provider and a model on the Providers tab. From
 then on, when Orca starts Claude Code, ARGUS points it at that provider:
@@ -48,6 +69,19 @@ then on, when Orca starts Claude Code, ARGUS points it at that provider:
   to use it on SSH hosts too.
 - An OpenAI-format provider goes through a local bridge at `127.0.0.1`, which translates messages,
   tools and streaming. The bridge works only for agents on this computer.
+
+### Accounts: switch when one hits its limit
+
+If you have two or more Codex or Claude Code accounts in Orca (**Settings → AI Provider
+Accounts**), the **Accounts** tab switches to a free one when the account in use hits its limit:
+
+- ARGUS watches the usage Orca reports and the limit messages in the agents' terminals.
+- It then selects a free account for the next launches, the way `orca account select` does.
+- With **Continue the work on the new account** on, the session that stopped reopens on the new
+  account and is told to carry on from where it was. Missions carry on by themselves.
+
+The tab shows each account's usage, when a limited account comes back, and a history of the
+switches. You can pick an account by hand, or mark one as back before its time.
 
 ### Tools for the agents (MCP)
 
@@ -72,6 +106,12 @@ The host tools can be turned off on the **Agents & MCP** tab.
 
 - **Keep connected.** ARGUS sends keepalives and reconnects on its own when the connection drops,
   waiting a little longer after each failed attempt.
+- **A host that refuses the key.** Its card says so and opens the password form by itself, with
+  two choices:
+  - **Sign in and set up passwordless** does the "Password once" setup below.
+  - **Just connect now** signs in with the password for this session only. ARGUS keeps it in
+    memory to reconnect when the connection drops, and forgets it when you disconnect or close
+    Orca. It is never written anywhere.
 - **Password once.** For a host that asks for a password every time, type the password one last
   time. ARGUS then makes three changes:
   - It installs a key on the server. It reuses your key, or creates `~/.ssh/id_ed25519` or a
@@ -97,10 +137,10 @@ between any two hosts:
 
 ## Install
 
-Install it from Orca's plugin browser, or from its repository:
+Install it from Orca's plugin browser (search for ARGUS), or from its repository:
 
 ```sh
-orca plugin install <owner>/<repository>
+orca plugin install t3st31/orca-argus
 ```
 
 Orca shows what the plugin may access before it runs:
@@ -128,6 +168,8 @@ warning. Close that program or remove the other copy, then turn ARGUS off and on
 - The MCP server and the Claude Code bridge listen only on `127.0.0.1`. The MCP server refuses
   requests from web pages, and the bridge requires a random token made for your install.
 - Provider keys stay in the plugin's encrypted secrets file, and SSH passwords are never stored.
+- Pi's `models.json` gets a token per provider that only the local bridge accepts, never a key.
+- **Install Pi** downloads Pi's official installer from `pi.dev` only when you click it.
 - Host keys are checked against `~/.ssh/known_hosts` the way OpenSSH does. A host seen for the
   first time is trusted and recorded; a host whose key changed is refused.
 
@@ -152,12 +194,16 @@ orca plugin dev watch .     # loads this folder into Orca and streams its logs
 | `src/protocol.ts` | The typed requests and events between panels and worker. |
 | `src/i18n.ts` | All interface text, in English, Portuguese and Spanish. |
 | `src/core/` | Providers, chat, orchestration, MCP, the Anthropic ↔ OpenAI bridge and SSH (`core/ssh/`). |
+| `src/core/pi.ts`, `src/core/instalarPi.ts` | The providers in Pi's `models.json`; the **Install Pi** button. |
+| `src/core/contas.ts` | Account switching when one hits its limit. |
+| `assets/provedores/` | Provider icons. See [assets/provedores/README.md](assets/provedores/README.md). |
 | `vendor/ssh2.cjs` | ssh2 1.17.0 as one JavaScript file. See [vendor/README.md](vendor/README.md). |
 
 ## License
 
 MIT. `vendor/ssh2.cjs` bundles ssh2 and its dependencies under their own licenses, listed in
-[vendor/THIRD-PARTY-LICENSES.txt](vendor/THIRD-PARTY-LICENSES.txt).
+[vendor/THIRD-PARTY-LICENSES.txt](vendor/THIRD-PARTY-LICENSES.txt). Most provider logos come from
+lobe-icons (MIT); see [assets/provedores/README.md](assets/provedores/README.md).
 
 ---
 
@@ -177,11 +223,26 @@ ARGUS Desktop. A interface segue o idioma do Orca: português, inglês ou espanh
   qualquer API compatível com OpenAI ou Anthropic. As chaves ficam no cofre criptografado do Orca.
   Na mesma aba, o **Claude Code com outro provedor** faz o Claude Code aberto pelo Orca usar o
   provedor e o modelo que você escolher.
+  - Cada provedor ganha um ícone: o logotipo da marca, ou uma letra com cores diferentes das dos
+    outros.
+  - Em **Modelos**, no cartão do provedor, você pesquisa, desmarca todos e liga só os que quer.
+    Dá também para adicionar pelo nome um modelo que o provedor não lista.
+  - Os modelos ligados aparecem no seletor de modelos do próprio Orca, dentro do agente **Pi**.
+    A coluna de ícones do seletor é a lista fixa de agentes do Orca, e o Orca ainda não aceita
+    agentes vindos de plugins; o Pi é o agente dele para provedores personalizados.
+  - Sem o Pi, a aba avisa e oferece **Instalar o Pi**: o ARGUS roda o instalador oficial do
+    [pi.dev](https://pi.dev), com o Node.js junto se faltar. Depois é só abrir o seletor de
+    agentes do Orca.
+- **Contas.** Com duas ou mais contas do Codex ou do Claude Code no Orca, a aba **Contas** troca
+  sozinha para uma livre quando a conta em uso bate o limite. Com **Continuar o trabalho**, a
+  sessão que parou reabre na conta nova e segue de onde estava.
 - **Ferramentas para os agentes.** Em **Configurações → Servidores MCP → De plugins → argus**,
   escolha os agentes e os espaços de trabalho. Eles ganham 17 ferramentas: perguntar a um modelo,
   subagentes em paralelo, missões, agentes do Orca, e comandos e arquivos nos hosts.
 - **Hosts que não caem.** Em **ARGUS Hosts**:
   - **Manter conectado** reconecta sozinho quando a conexão cai.
+  - Um host que recusa a chave abre sozinho o formulário da senha. **Só conectar agora** entra com
+    a senha só nesta sessão: ela fica na memória para reconectar e some ao desconectar.
   - **Senha uma vez só**: você digita a senha uma última vez, o ARGUS instala uma chave no servidor
     e ajusta o seu `~/.ssh/config`. A senha não fica guardada.
   - Depois disso, no Orca, abra **Configurações → SSH** (ou o host SSH na barra de status) e clique

@@ -157,6 +157,14 @@ Assumptions: what you assumed without confirming (or "none")
 Open items and risks: what is still open and why (or "none")
 "Done" without evidence is treated as rejected.`
 
+/** Vai antes do prompt original quando a frente é relançada porque a conta do agente bateu o limite. */
+export const CONTINUAR_APOS_LIMITE = `CONTINUATION: an earlier agent was working on this exact task and stopped because its account hit a usage limit; you run on another account.
+Its changes are already in this workspace. First check the current state (git status, git diff, the files it touched) and continue from there: do not start over or undo work that is correct.`
+
+/** Vai para a sessão retomada na conta nova (uma linha só: as TUIs mandam no Enter). */
+export const CONTINUAR_SESSAO =
+  'Your previous turn stopped because the account hit its usage limit; this session now runs on another account. Continue the task from exactly where you stopped.'
+
 export type ModoPlano = 'api' | 'orca'
 
 export function sistemaDoPlanejador(maximo: number, modo: ModoPlano, podeEscrever: boolean): string {

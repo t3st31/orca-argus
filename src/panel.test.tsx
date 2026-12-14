@@ -2,7 +2,7 @@
 // parciais, provedores e a configuração. `orca plugin test .` roda em Node.
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
-import type { ConfigOrq, ContextoOrq, EstadoGeral, MissaoPublica, PresetPublico, ProvedorPublico } from './protocol'
+import type { ConfigOrq, ContextoOrq, EstadoContasPublico, EstadoGeral, MissaoPublica, PresetPublico, ProvedorPublico } from './protocol'
 
 const CONFIG: ConfigOrq = { maxParalelo: 4, maxFrentes: 4, rodadasRevisao: 2, modeloPlanejador: '', modeloRevisor: '', modeloSintese: '', poolSubagentes: [], agentePadrao: 'claude', limiteAgenteMin: 60 }
 
@@ -15,13 +15,22 @@ const ESTADO: EstadoGeral = {
   hosts: 1,
   missoesRodando: 0,
   claudeCode: null,
+  pi: { arquivo: 'C:/Users/x/.pi/agent/models.json', existe: true, provedores: 1, modelos: 2, mudou: false, em: Date.now(), instalado: true },
   avisos: []
 }
 
+const CONTAS: EstadoContasPublico = {
+  ligado: true,
+  retomar: true,
+  verificando: false,
+  agentes: [],
+  historico: []
+}
+
 const PRESETS: PresetPublico[] = [
-  { id: 'openrouter', nome: 'OpenRouter', protocolo: 'openai', baseUrl: 'https://openrouter.ai/api/v1', precisaChave: true, site: 'https://openrouter.ai/keys', anthropic: false },
-  { id: 'deepseek', nome: 'DeepSeek', protocolo: 'openai', baseUrl: 'https://api.deepseek.com/v1', precisaChave: true, anthropic: true },
-  { id: 'custom-openai', nome: 'Custom', protocolo: 'openai', baseUrl: '', precisaChave: false, anthropic: false }
+  { id: 'openrouter', nome: 'OpenRouter', protocolo: 'openai', baseUrl: 'https://openrouter.ai/api/v1', precisaChave: true, site: 'https://openrouter.ai/keys', anthropic: false, icone: 'assets/provedores/marcas/openrouter.webp' },
+  { id: 'deepseek', nome: 'DeepSeek', protocolo: 'openai', baseUrl: 'https://api.deepseek.com/v1', precisaChave: true, anthropic: true, icone: 'assets/provedores/marcas/deepseek.webp' },
+  { id: 'custom-openai', nome: 'Custom', protocolo: 'openai', baseUrl: '', precisaChave: false, anthropic: false, icone: '' }
 ]
 
 const CONTEXTO: ContextoOrq = {
@@ -82,6 +91,7 @@ function hostDoPainel(extra: { provedores?: () => ProvedorPublico[] } = {}) {
       },
       'orq.cancelar': null,
       'orq.abrirTerminal': { ok: true },
+      'contas.estado': CONTAS,
       'provedores.listar': () => ({ presets: PRESETS, provedores: extra.provedores?.() ?? [], claudeCode: null })
     }
   })
@@ -143,6 +153,7 @@ test('provedores em inglês: adicionar com a chave e mostrar o resultado do test
       'geral.idioma': null,
       'orq.listar': [],
       'orq.contexto': CONTEXTO,
+      'contas.estado': CONTAS,
       'provedores.listar': () => ({ presets: PRESETS, provedores: lista, claudeCode: null }),
       'provedores.adicionar': (input) => {
         const p: ProvedorPublico = {
@@ -152,10 +163,16 @@ test('provedores em inglês: adicionar com a chave e mostrar o resultado do test
           protocolo: 'openai',
           baseUrl: PRESETS[0].baseUrl,
           modelos: ['deepseek/deepseek-chat', 'qwen/qwen3-coder'],
+          totalModelos: 2,
+          modelosAtivos: ['deepseek/deepseek-chat', 'qwen/qwen3-coder'],
+          modelosManuais: [],
+          detalhes: {},
           modeloPadrao: 'deepseek/deepseek-chat',
           ativo: true,
           temChave: true,
           padrao: true,
+          icone: 'assets/provedores/marcas/openrouter.webp',
+          noOrca: true,
           teste: { ok: true, em: Date.now(), detalhe: 'ok', latenciaMs: 900 }
         }
         lista.push(p)
@@ -176,6 +193,9 @@ test('provedores em inglês: adicionar com a chave e mostrar o resultado do test
   assert.equal(view.valueOf({ label: 'API key' }), '', 'the key field is cleared')
   assert.ok(view.find({ text: /^Working/ }), view.summary().join('\n'))
   assert.ok(view.find({ text: contem('Default') }))
+  // The brand logo, and the badge that it is in Orca's model picker.
+  assert.equal(view.find({ type: 'Image' })?.props.src, 'assets/provedores/marcas/openrouter.webp')
+  assert.ok(view.find({ text: "In Orca's picker" }), view.summary().join('\n'))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   assert.deepEqual(view.refusals, [])
@@ -189,5 +209,237 @@ test('aba Agentes e MCP mostra o endereço e como ligar, em espanhol', async () 
   assert.ok(view.find({ text: /Servidores MCP → De plugins/ }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})
+
+test('editor de modelos: 321 modelos, desmarcar todos, pesquisar e ligar só o que quer', async () => {
+  const modelos = [...Array.from({ length: 320 }, (_, i) => `org/modelo-${String(i).padStart(3, '0')}`), 'deepseek/deepseek-v4.1-flash'].sort()
+  let prov: ProvedorPublico = paraJson({
+    id: 'big',
+    presetId: 'custom-openai',
+    nome: 'Refuseless',
+    protocolo: 'openai',
+    baseUrl: 'https://api.refuseless.example/v1',
+    modelos,
+    totalModelos: modelos.length,
+    modelosAtivos: ['org/modelo-000'],
+    modelosManuais: [],
+    detalhes: { 'deepseek/deepseek-v4.1-flash': { contexto: 131072, raciocinio: true } },
+    modeloPadrao: 'org/modelo-000',
+    ativo: true,
+    temChave: true,
+    padrao: true,
+    icone: 'assets/provedores/gerados/r-0.webp',
+    noOrca: true
+  })
+  const ativosPedidos: string[][] = []
+  const host = mockHost({
+    requests: {
+      'geral.estado': ESTADO,
+      'geral.idioma': null,
+      'orq.listar': [],
+      'orq.contexto': CONTEXTO,
+      'contas.estado': CONTAS,
+      'provedores.listar': () => ({ presets: PRESETS, provedores: [prov], claudeCode: null }),
+      'provedores.ativos': (input) => {
+        ativosPedidos.push(input.ativos)
+        const padrao = prov.modeloPadrao && input.ativos.includes(prov.modeloPadrao) ? prov.modeloPadrao : input.ativos[0]
+        prov = paraJson({ ...prov, modelosAtivos: input.ativos, modeloPadrao: padrao ?? prov.modeloPadrao })
+        return prov
+      },
+      'provedores.adicionarModelo': (input) => {
+        prov = paraJson({ ...prov, modelos: [...prov.modelos, input.modelo].sort(), modelosManuais: [input.modelo], modelosAtivos: [...prov.modelosAtivos, input.modelo] })
+        return prov
+      },
+      'provedores.icone': () => {
+        prov = paraJson({ ...prov, icone: 'assets/provedores/gerados/r-1.webp' })
+        return prov
+      }
+    }
+  })
+  const view = await mount(panel, { host, locale: 'pt-BR' })
+  await view.select({ label: 'Seções do ARGUS' }, 'provedores')
+
+  // Ícone próprio do provedor, e o botão que troca.
+  assert.equal(view.find({ type: 'Image' })?.props.src, 'assets/provedores/gerados/r-0.webp')
+  await view.press({ role: 'button', label: 'Trocar ícone' })
+  assert.equal(view.find({ type: 'Image' })?.props.src, 'assets/provedores/gerados/r-1.webp')
+  // Onde achar no Orca.
+  assert.ok(view.find({ label: contem('No seletor de modelos do Orca: 1 provedor(es)') }), view.summary().join('\n'))
+
+  await view.toggle({ label: /^Modelos \(1 de 321 ligados\)/ })
+  const tabela = { label: 'Modelos de Refuseless' }
+  assert.equal(view.rowsOf(tabela).length, 150, 'a tabela carrega aos poucos')
+  await view.loadMore(tabela)
+  assert.equal(view.rowsOf(tabela).length, 300)
+  assert.deepEqual(view.valueOf(tabela), ['org/modelo-000'])
+
+  // Desmarca todos, pesquisa e liga só o que quer.
+  await view.press({ role: 'button', text: 'Desmarcar todos' })
+  assert.deepEqual(ativosPedidos.at(-1), [])
+  assert.ok(view.find({ text: contem('Nenhum modelo ligado') }), view.summary().join('\n'))
+  await view.type({ label: 'Pesquisar modelos' }, 'deepseek v4')
+  assert.deepEqual(view.rowsOf(tabela), ['deepseek/deepseek-v4.1-flash'])
+  await view.selectRows(tabela, ['deepseek/deepseek-v4.1-flash'])
+  assert.deepEqual(ativosPedidos.at(-1), ['deepseek/deepseek-v4.1-flash'])
+  assert.ok(view.find({ label: /^Modelos \(1 de 321 ligados\)/ }))
+  // O modelo padrão só oferece os ligados.
+  const padrao = view.find({ label: 'Modelo padrão' })
+  assert.deepEqual((padrao?.props.options as { value: string }[]).map((o) => o.value), ['deepseek/deepseek-v4.1-flash'])
+
+  // Um modelo que o provedor não lista: pesquisa, não acha, adiciona pelo nome.
+  await view.type({ label: 'Pesquisar modelos' }, 'minha-org/modelo-secreto', { replace: true })
+  assert.deepEqual(view.rowsOf(tabela), [])
+  await view.press({ role: 'button', text: 'Adicionar "minha-org/modelo-secreto" como modelo' })
+  assert.deepEqual(pedidos(host, 'provedores.adicionarModelo')[0], { id: 'big', modelo: 'minha-org/modelo-secreto' })
+  assert.ok(view.find({ label: /^Modelos \(2 de 322 ligados\)/ }), view.summary().join('\n'))
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('aba Contas em espanhol: conta no limite, a em uso, trocar à mão e desligar', async () => {
+  const agora = Date.now()
+  const estado: EstadoContasPublico = paraJson({
+    ligado: true,
+    retomar: true,
+    verificando: false,
+    verificadoEm: agora - 60_000,
+    historico: [{ em: agora - 30_000, texto: 'Codex: cambió de a@example.com a b@example.com.' }],
+    agentes: [
+      {
+        agente: 'codex',
+        sistema: false,
+        uso: { status: 'ok', sessao: { usado: 100, reiniciaEm: agora + 3_600_000 }, semanal: { usado: 40 } },
+        contas: [
+          { id: 'c1', rotulo: 'a@example.com · Personal', email: 'a@example.com', emUso: false, limitadaAte: agora + 3_600_000, motivo: 'limit' },
+          { id: 'c2', rotulo: 'b@example.com · Team', email: 'b@example.com', emUso: true }
+        ]
+      }
+    ]
+  })
+  const host = mockHost({
+    requests: {
+      'geral.estado': ESTADO,
+      'geral.idioma': null,
+      'orq.listar': [],
+      'orq.contexto': CONTEXTO,
+      'provedores.listar': { presets: PRESETS, provedores: [], claudeCode: null },
+      'contas.estado': () => estado,
+      'contas.config': (input) => paraJson({ ...estado, ...input }),
+      'contas.usar': () => estado
+    }
+  })
+  const view = await mount(panel, { host, locale: 'es' })
+  await view.select({ label: 'Secciones de ARGUS' }, 'contas')
+  assert.ok(view.find({ text: contem('En el límite hasta las') }), view.summary().join('\n'))
+  assert.ok(view.find({ text: 'En uso' }))
+  assert.ok(view.find({ text: contem('sesión 100%') }))
+  await view.press({ role: 'button', text: 'Usar esta' })
+  assert.deepEqual(pedidos(host, 'contas.usar')[0], { agente: 'codex', conta: 'c1' })
+  await view.toggle({ label: 'Cambiar de cuenta solo cuando una llegue al límite' })
+  assert.deepEqual(pedidos(host, 'contas.config')[0], { ligado: false })
+  await view.press({ role: 'button', text: 'Verificar ahora' })
+  assert.deepEqual(pedidos(host, 'contas.estado').at(-1), { atualizar: true })
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
+  await view.unmount()
+})
+
+test('sem o Pi: o botão instala pelo instalador oficial, mostra o progresso, a falha e o pronto', async () => {
+  const semPi = { ...ESTADO.pi, existe: false, provedores: 0, modelos: 0, instalado: false }
+  let estado: EstadoGeral = paraJson({ ...ESTADO, pi: semPi })
+  const prov: ProvedorPublico = paraJson({
+    id: 'rf',
+    presetId: 'custom-openai',
+    nome: 'Refuseless',
+    protocolo: 'openai' as const,
+    baseUrl: 'https://api.refuseless.example/v1',
+    modelos: ['deepseek-v4.1-flash'],
+    totalModelos: 1,
+    modelosAtivos: ['deepseek-v4.1-flash'],
+    modelosManuais: [],
+    detalhes: {},
+    modeloPadrao: 'deepseek-v4.1-flash',
+    ativo: true,
+    temChave: true,
+    padrao: true,
+    icone: 'assets/provedores/gerados/r-0.webp',
+    noOrca: true
+  })
+  const host = mockHost({
+    requests: {
+      'geral.estado': () => estado,
+      'geral.idioma': null,
+      'orq.listar': [],
+      'orq.contexto': CONTEXTO,
+      'contas.estado': CONTAS,
+      'provedores.listar': () => ({ presets: PRESETS, provedores: [prov], claudeCode: null }),
+      'pi.instalar': () => {
+        estado = paraJson({ ...estado, pi: { ...semPi, instalacao: { rodando: true, etapa: 'baixar', linhas: [], inicio: 1 } } })
+        return estado.pi
+      },
+      'pi.cancelarInstalacao': () => estado.pi,
+      'pi.sincronizar': () => estado.pi
+    }
+  })
+  const view = await mount(panel, { host, locale: 'pt-BR' })
+  await view.select({ label: 'Seções do ARGUS' }, 'provedores')
+
+  // Indica que precisa do Pi, no topo e no cartão do provedor.
+  assert.ok(view.find({ type: 'Callout', label: contem('Falta o Pi para os seus provedores aparecerem no seletor do Orca') }), view.summary().join('\n'))
+  assert.ok(view.find({ type: 'Badge', text: 'Falta o Pi' }))
+  assert.equal(view.find({ type: 'Badge', text: 'No seletor do Orca' }), null)
+
+  await view.press({ role: 'button', text: 'Instalar o Pi' })
+  assert.equal(pedidos(host, 'pi.instalar').length, 1)
+  assert.ok(view.find({ type: 'Callout', label: contem('Instalando o Pi') }), view.summary().join('\n'))
+  assert.ok(view.find({ text: contem('Baixando o instalador oficial do pi.dev') }))
+
+  // O progresso chega pelo evento do worker, com as linhas do instalador.
+  estado = paraJson({
+    ...estado,
+    pi: { ...semPi, instalacao: { rodando: true, etapa: 'instalar', linhas: ['Installing Pi...', 'Installing managed Pi dependencies'], inicio: 1 } }
+  })
+  await view.post('geral.mudou', { estado })
+  assert.ok(view.find({ text: contem('Instalando (o Node.js vem junto se faltar)') }), view.summary().join('\n'))
+  assert.ok(view.find({ type: 'Code', text: contem('Installing managed Pi dependencies') }), view.summary().join('\n'))
+  await view.press({ role: 'button', text: 'Cancelar' })
+  assert.equal(pedidos(host, 'pi.cancelarInstalacao').length, 1)
+
+  // Falhou: diz o porquê, mostra a saída e oferece tentar de novo.
+  estado = paraJson({
+    ...estado,
+    pi: {
+      ...semPi,
+      instalacao: { rodando: false, ok: false, falha: 'saida', detalhe: 'error: Pi requires Node.js 22.19.0 or newer. Found v18.0.0.', linhas: ['error: Pi requires Node.js 22.19.0 or newer. Found v18.0.0.'], inicio: 1, fim: 2 }
+    }
+  })
+  await view.post('geral.mudou', { estado })
+  assert.ok(view.find({ type: 'Callout', label: contem('Não deu para instalar o Pi') }), view.summary().join('\n'))
+  assert.ok(view.find({ text: contem('O instalador oficial parou com este erro') }))
+  assert.ok(view.find({ label: 'O que o instalador mostrou' }))
+  await view.press({ role: 'button', text: 'Tentar de novo' })
+  assert.equal(pedidos(host, 'pi.instalar').length, 2)
+
+  // Pronto: o Orca já vê o Pi; o aviso diz onde clicar e some no "Entendi".
+  estado = paraJson({
+    ...estado,
+    pi: { ...ESTADO.pi, instalado: true, instalacao: { rodando: false, ok: true, versao: '1.10.0', comando: 'C:/Users/x/.pi/agent/bin/pi.cmd', orcaVe: true, linhas: [], inicio: 1, fim: 3 } }
+  })
+  await view.post('geral.mudou', { estado })
+  assert.ok(view.find({ type: 'Callout', label: contem('Pi 1.10.0 instalado') }), view.summary().join('\n'))
+  assert.ok(view.find({ text: contem('O Orca já encontrou o Pi') }))
+  assert.ok(view.find({ type: 'Badge', text: 'No seletor do Orca' }))
+  assert.equal(view.find({ type: 'Badge', text: 'Falta o Pi' }), null)
+  await view.press({ role: 'button', text: 'Entendi' })
+  assert.equal(view.find({ type: 'Callout', label: contem('Pi 1.10.0 instalado') }), null)
+
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  assert.deepEqual(view.refusals, [])
   await view.unmount()
 })

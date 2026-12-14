@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ARGUS for Orca — cover</title>
+<!-- Source of assets/cover.png. Rebuild: node scripts/build-cover.mjs -->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1600px; height: 1000px; overflow: hidden; }
+  body {
+    font-family: "Segoe UI", "Inter", system-ui, sans-serif;
+    color: #e8ecf4;
+    background: radial-gradient(1200px 800px at 18% 12%, #1d2a4a 0%, #0d1220 55%, #090c15 100%);
+    display: grid; grid-template-columns: 640px 1fr; gap: 56px; padding: 72px 84px; align-items: center;
+  }
+  .marca { display: flex; align-items: center; gap: 22px; margin-bottom: 40px; }
+  .marca img { width: 104px; height: 104px; border-radius: 24px; box-shadow: 0 12px 40px rgba(0,0,0,.45); }
+  .marca h1 { font-size: 64px; font-weight: 700; letter-spacing: -1px; }
+  .marca h1 span { display: block; font-size: 26px; font-weight: 500; color: #9fb0d0; letter-spacing: 0; margin-top: 2px; }
+  .lema { font-size: 30px; line-height: 1.35; color: #c9d4ea; margin-bottom: 44px; }
+  ul { list-style: none; display: grid; gap: 22px; }
+  li { display: grid; grid-template-columns: 44px 1fr; gap: 16px; align-items: start; font-size: 23px; line-height: 1.35; color: #d7deec; }
+  li b { color: #fff; font-weight: 600; }
+  .ico { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 22px; }
+  .i1 { background: #2b3f74; } .i2 { background: #3b2e6e; } .i3 { background: #1f5a4d; }
+  .painel { background: #121829; border: 1px solid #26304a; border-radius: 22px; padding: 26px; box-shadow: 0 30px 80px rgba(0,0,0,.5); display: grid; gap: 16px; align-content: start; }
+  .abas { display: flex; gap: 8px; margin-bottom: 4px; }
+  .aba { padding: 9px 18px; border-radius: 10px; font-size: 18px; color: #9fb0d0; background: #182036; }
+  .aba.on { background: #2f4bd1; color: #fff; }
+  .cartao { background: #172038; border: 1px solid #273356; border-radius: 16px; padding: 18px 20px; display: grid; gap: 10px; }
+  .t { font-size: 21px; font-weight: 600; color: #fff; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .s { font-size: 16px; color: #93a3c4; }
+  .badge { font-size: 14px; font-weight: 600; padding: 5px 11px; border-radius: 999px; white-space: nowrap; }
+  .ok { background: #173f33; color: #6ee7b7; } .run { background: #1e2f66; color: #93b4ff; } .warn { background: #4a3514; color: #fbbf5a; }
+  .linha { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; font-size: 17px; color: #cdd6ea; padding: 9px 12px; background: #121a2e; border-radius: 10px; }
+  .barra { height: 8px; border-radius: 99px; background: #1b2541; overflow: hidden; } .barra i { display: block; height: 100%; width: 66%; background: linear-gradient(90deg,#3b82f6,#8b5cf6); }
+  .dois { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 15px; color: #a5b4d4; }
+</style>
+</head>
+<body>
+  <section>
+    <div class="marca"><img src="../assets/icon.png" alt=""><h1>ARGUS<span>plugin for Orca</span></h1></div>
+    <p class="lema">Orchestration, subagents and external providers — plus SSH hosts that stay connected and share files.</p>
+    <ul>
+      <li><div class="ico i1">◈</div><div><b>Missions</b>: a planner splits the work, agents run in parallel, an independent reviewer checks it.</div></li>
+      <li><div class="ico i2">⇄</div><div><b>30+ providers</b> (OpenRouter, DeepSeek, Gemini, Ollama…) for missions, agent tools and Claude Code.</div></li>
+      <li><div class="ico i3">⌁</div><div><b>SSH hosts</b>: type the password once, keep them connected, copy folders server to server.</div></li>
+    </ul>
+  </section>
+  <section class="painel">
+    <div class="abas"><div class="aba on">Missions</div><div class="aba">Providers</div><div class="aba">Agents and MCP</div><div class="aba">Hosts</div></div>
+    <div class="cartao">
+      <div class="t">Fix the checkout and add tests <span class="badge run">Running</span></div>
+      <div class="barra"><i></i></div>
+      <div class="linha"><span>1. Fix payment retries · Implementer</span><span class="badge ok">Done</span></div>
+      <div class="linha"><span>2. Integration tests for the cart · Test engineer</span><span class="badge run">Running</span></div>
+      <div class="linha"><span>3. Audit card data handling · Security auditor</span><span class="badge warn">Waiting for you</span></div>
+      <div class="s">Review: round 1 of 2 · reviewer from another model family</div>
+    </div>
+    <div class="dois">
+      <div class="cartao">
+        <div class="t">DeepSeek <span class="badge ok">Working</span></div>
+        <div class="s">deepseek-chat · default</div>
+        <div class="t">OpenRouter <span class="badge ok">Working</span></div>
+        <div class="s">Claude Code → qwen/qwen3-coder</div>
+      </div>
+      <div class="cartao">
+        <div class="t">vps-prod <span class="badge ok">Connected</span></div>
+        <div class="s">Passwordless · keep connected</div>
+        <div class="t">build-01 <span class="badge ok">Connected</span></div>
+        <div class="mono">rsync -a app/ argus-vps-prod:/srv/app/</div>
+      </div>
+    </div>
+    <div class="cartao">
+      <div class="t">MCP for Orca agents <span class="badge ok">17 tools</span></div>
+      <div class="mono">argus_subagents · argus_mission_start · argus_ask · argus_spawn_agent · argus_host_exec · argus_host_copy · argus_host_link</div>
+    </div>
+  </section>
+</body>
+</html>

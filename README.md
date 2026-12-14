@@ -1,0 +1,198 @@
+# ARGUS for Orca
+
+Orchestration and subagents for [Orca](https://orca.dev), external model providers (also for
+Claude Code), and SSH hosts that stay connected and copy files between each other.
+
+![ARGUS: a mission split into parallel workstreams, external providers, SSH hosts and MCP tools](assets/cover.png)
+
+ARGUS adds two panels to Orca's right sidebar, **ARGUS** and **ARGUS Hosts**, two status bar items
+and an MCP server for the agents you run in Orca. The interface follows Orca's language: English,
+Portuguese (Brazil) or Spanish.
+
+*Em português: [veja abaixo](#em-português).*
+
+## What it does
+
+### Missions: orchestration and subagents
+
+Write what you want done in **ARGUS → Missions** and press **Start mission**. ARGUS then works
+through these steps:
+
+1. A planner model splits the request into workstreams, each with a role (researcher, architect,
+   implementer, test engineer, reviewer, and others).
+2. The workstreams run in parallel, in one of two modes:
+   - **Orca agents.** Each workstream opens Claude Code, Codex or any agent Orca has, in a terminal
+     of the workspace you pick. You can give each agent its own Git worktree.
+   - **Models via API.** Each workstream is answered directly by a model from your providers, which
+     suits analysis, research and plans.
+3. An independent reviewer checks the result and sends failed work back, for up to three rounds.
+4. A final answer brings the workstreams together. You can save it as Markdown.
+
+Output arrives live, and an agent that is waiting for you is flagged. A mission can be cancelled
+at any time. Past missions stay in the list; one that was running when Orca closed is marked as
+interrupted.
+
+### External providers
+
+Add a provider in **ARGUS → Providers**: pick its type, paste the key and press **Add and test**.
+ARGUS fetches the model list and tests a call. Over 30 types are ready to use, including Anthropic,
+OpenAI, OpenRouter, DeepSeek, Gemini, Groq, xAI, Mistral, Moonshot, Z.ai, MiniMax, Qwen, Together,
+Fireworks, Cerebras, NVIDIA, Perplexity, Ollama, LM Studio and vLLM. Any OpenAI- or
+Anthropic-compatible API works too.
+
+Keys go to the plugin's encrypted secrets file in Orca and are never shown again.
+
+**Claude Code with another provider.** Choose a provider and a model on the Providers tab. From
+then on, when Orca starts Claude Code, ARGUS points it at that provider:
+- A provider with an Anthropic-compatible endpoint is used directly. Turn on the switch on that tab
+  to use it on SSH hosts too.
+- An OpenAI-format provider goes through a local bridge at `127.0.0.1`, which translates messages,
+  tools and streaming. The bridge works only for agents on this computer.
+
+### Tools for the agents (MCP)
+
+The plugin serves 17 tools at `http://127.0.0.1:47615/mcp`. To give them to your agents, open
+**Settings → MCP servers → From plugins → argus** in Orca and choose the agents and workspaces.
+
+| Tool | What it does |
+| --- | --- |
+| `argus_providers`, `argus_ask` | List your providers; ask one of their models. |
+| `argus_subagents` | Run several subagents in parallel, on any provider models. |
+| `argus_mission_start`, `argus_mission_status`, `argus_job` | Start and follow missions and long jobs. |
+| `argus_orca_agents`, `argus_spawn_agent`, `argus_agent_read`, `argus_agent_send` | List Orca's agents, start one, read its terminal, send it a message. |
+| `argus_hosts`, `argus_host_exec`, `argus_host_ls`, `argus_host_read`, `argus_host_write` | Work on any host: run commands, list, read and write files. |
+| `argus_host_copy`, `argus_host_link` | Copy files and folders between any two hosts; let one server reach another by key. |
+
+The host tools can be turned off on the **Agents & MCP** tab.
+
+### SSH hosts that stay connected
+
+**ARGUS Hosts** lists three kinds of SSH host: your hosts in Orca, the hosts in your
+`~/.ssh/config`, and any server you add on the panel.
+
+- **Keep connected.** ARGUS sends keepalives and reconnects on its own when the connection drops,
+  waiting a little longer after each failed attempt.
+- **Password once.** For a host that asks for a password every time, type the password one last
+  time. ARGUS then makes three changes:
+  - It installs a key on the server. It reuses your key, or creates `~/.ssh/id_ed25519` or a
+    dedicated one.
+  - It adds the key and a keepalive to your `~/.ssh/config`.
+  - If you tick the option and have `sudo`, it also makes the server keep idle connections open.
+
+  The password is used for that one login and is never stored.
+  Orca keeps the password of a running connection in memory. So once, in **Settings → SSH** (or on
+  the SSH host in the status bar), click **Disconnect** and then **Connect**: Orca then signs in
+  with the key. Leave **Reconnect on launch** on so it connects by itself when Orca starts.
+- **Link two servers.** Server A gets its own key and a `~/.ssh/config` entry, so it can reach
+  server B directly. This is handy for `rsync`, `scp` or `git` between them.
+
+On the **Files** tab you can browse any host, preview text files and copy files and folders
+between any two hosts:
+- From this computer to a server, and back, over SFTP.
+- From one server to another as a `tar` stream through the plugin. The two servers never need to
+  reach each other.
+- Within one server, with that server's own `tar`.
+
+`node_modules`, `.git`, `.venv` and similar folders can be skipped.
+
+## Install
+
+Install it from Orca's plugin browser, or from its repository:
+
+```sh
+orca plugin install <owner>/<repository>
+```
+
+Orca shows what the plugin may access before it runs:
+
+| Access | Why ARGUS needs it |
+| --- | --- |
+| Run code in its own Node.js process (`trusted-worker`) | SSH connections, the MCP server and the Claude Code bridge. |
+| Own storage, own encrypted secrets | Settings, missions, provider list; provider keys. |
+| Read workspaces and agent status; open and create workspaces | Pick where a mission runs; a Git worktree per workstream. |
+| Start agents; read and type in terminals | Run each workstream in an Orca agent and collect its report. |
+| Notifications | Say when a mission or a copy ends or fails. |
+
+**Requirements.** Orca 1.4.300 or newer. Copies between this computer and a server only need
+SFTP. Copies between two servers, or within one server, use `tar` on the server. **Password once**
+and **Link two servers** run a short POSIX shell script on the server (Linux, macOS, BSD).
+
+**Ports.** The MCP server uses `127.0.0.1:47615` and the Claude Code bridge `127.0.0.1:47616`. If
+another program, or a second copy of ARGUS, already holds one of them, the ARGUS panel shows a
+warning. Close that program or remove the other copy, then turn ARGUS off and on in
+**Settings → Plugins**.
+
+## Privacy and security
+
+- Nothing is sent anywhere except to the providers and hosts you configure. There is no telemetry.
+- The MCP server and the Claude Code bridge listen only on `127.0.0.1`. The MCP server refuses
+  requests from web pages, and the bridge requires a random token made for your install.
+- Provider keys stay in the plugin's encrypted secrets file, and SSH passwords are never stored.
+- Host keys are checked against `~/.ssh/known_hosts` the way OpenSSH does. A host seen for the
+  first time is trusted and recorded; a host whose key changed is refused.
+
+## Develop
+
+Orca loads the TypeScript sources directly, so there is no build step.
+
+```sh
+npm install                 # TypeScript and the Node and ssh2 type definitions
+orca plugin types .         # writes Orca's typings to .orca/types (once)
+npm run typecheck           # tsc against those typings
+orca plugin validate .
+orca plugin check .         # renders both panels with the real worker, per scenario
+orca plugin test .          # unit tests, both panels, and the worker end to end
+orca plugin dev watch .     # loads this folder into Orca and streams its logs
+```
+
+| Path | What it holds |
+| --- | --- |
+| `src/worker.ts` | The worker: provider registry, orchestrator, hosts, MCP server, bridge and launch hook. |
+| `src/panel.tsx`, `src/hosts.tsx` | The two panels (Orca components). |
+| `src/protocol.ts` | The typed requests and events between panels and worker. |
+| `src/i18n.ts` | All interface text, in English, Portuguese and Spanish. |
+| `src/core/` | Providers, chat, orchestration, MCP, the Anthropic ↔ OpenAI bridge and SSH (`core/ssh/`). |
+| `vendor/ssh2.cjs` | ssh2 1.17.0 as one JavaScript file. See [vendor/README.md](vendor/README.md). |
+
+## License
+
+MIT. `vendor/ssh2.cjs` bundles ssh2 and its dependencies under their own licenses, listed in
+[vendor/THIRD-PARTY-LICENSES.txt](vendor/THIRD-PARTY-LICENSES.txt).
+
+---
+
+## Em português
+
+O ARGUS traz para o Orca a orquestração com subagentes, os provedores externos e os hosts SSH do
+ARGUS Desktop. A interface segue o idioma do Orca: português, inglês ou espanhol.
+
+- **Missões.** Em **ARGUS → Missões**, escreva o pedido e clique em **Iniciar missão**:
+  - Um modelo planeja e divide o trabalho em frentes.
+  - Cada frente roda em paralelo, num agente do Orca (Claude Code, Codex…) ou direto num modelo
+    dos seus provedores.
+  - Um revisor independente manda refazer o que falhou.
+  - No fim vem uma resposta única, que dá para salvar em Markdown.
+- **Provedores.** Em **ARGUS → Provedores**, escolha o tipo, cole a chave e clique em
+  **Adicionar e testar**. São mais de 30 prontos (OpenRouter, DeepSeek, Gemini, Groq, Ollama…), ou
+  qualquer API compatível com OpenAI ou Anthropic. As chaves ficam no cofre criptografado do Orca.
+  Na mesma aba, o **Claude Code com outro provedor** faz o Claude Code aberto pelo Orca usar o
+  provedor e o modelo que você escolher.
+- **Ferramentas para os agentes.** Em **Configurações → Servidores MCP → De plugins → argus**,
+  escolha os agentes e os espaços de trabalho. Eles ganham 17 ferramentas: perguntar a um modelo,
+  subagentes em paralelo, missões, agentes do Orca, e comandos e arquivos nos hosts.
+- **Hosts que não caem.** Em **ARGUS Hosts**:
+  - **Manter conectado** reconecta sozinho quando a conexão cai.
+  - **Senha uma vez só**: você digita a senha uma última vez, o ARGUS instala uma chave no servidor
+    e ajusta o seu `~/.ssh/config`. A senha não fica guardada.
+  - Depois disso, no Orca, abra **Configurações → SSH** (ou o host SSH na barra de status) e clique
+    uma vez em **Desconectar** e depois em **Conectar**. A partir daí o Orca entra pela chave.
+    Deixe **Reconectar ao iniciar** ligado.
+- **Arquivos entre hosts.** Na aba **Arquivos** você navega em qualquer host e copia arquivos e
+  pastas entre quaisquer dois hosts: do PC para o servidor, de um servidor para outro ou dentro do
+  mesmo servidor. Dá para pular `node_modules`, `.git` e outras pastas pesadas. **Ligar dois
+  servidores** faz um servidor entrar no outro por chave, direto.
+
+O servidor MCP usa a porta `47615` e a ponte do Claude Code a `47616`, só em `127.0.0.1`. Se outro
+programa, ou uma segunda cópia do ARGUS, já estiver usando uma delas, o painel ARGUS avisa: feche
+esse programa ou remova a outra cópia, e depois desligue e ligue o ARGUS em
+**Configurações → Plugins**.

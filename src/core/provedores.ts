@@ -1,0 +1,538 @@
+// Provedores externos de modelos (como no ARGUS Desktop): um catálogo de presets prontos e os que
+// você adicionar, cada um com endereço, protocolo e modelos. A chave de API fica no cofre do
+// sistema (secrets do Orca, criptografado); o resto fica no storage do plugin.
+import { comoTexto, ehObjeto, novoId } from './util'
+import { t } from '../i18n'
+
+export type Protocolo = 'openai' | 'anthropic'
+
+export type Preset = {
+  id: string
+  nome: string
+  protocolo: Protocolo
+  baseUrl: string
+  /** Endereço compatível com a API da Anthropic, quando o provedor oferece (o Claude Code usa direto). */
+  anthropicBaseUrl?: string
+  precisaChave: boolean
+  /** Onde criar a chave. */
+  site?: string
+  modelos: string[]
+  local?: boolean
+  /** Pedidos ao mesmo tempo que o provedor aguenta (padrão 4; locais 1). */
+  simultaneos?: number
+}
+
+export const PRESETS: Preset[] = [
+  {
+    id: 'anthropic',
+    nome: 'Anthropic (Claude)',
+    protocolo: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    anthropicBaseUrl: 'https://api.anthropic.com',
+    precisaChave: true,
+    site: 'https://console.anthropic.com/settings/keys',
+    modelos: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2']
+  },
+  {
+    id: 'openai',
+    nome: 'OpenAI',
+    protocolo: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    precisaChave: true,
+    site: 'https://platform.openai.com/api-keys',
+    modelos: []
+  },
+  {
+    id: 'openrouter',
+    nome: 'OpenRouter',
+    protocolo: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    precisaChave: true,
+    site: 'https://openrouter.ai/keys',
+    modelos: []
+  },
+  {
+    id: 'deepseek',
+    nome: 'DeepSeek',
+    protocolo: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    anthropicBaseUrl: 'https://api.deepseek.com/anthropic',
+    precisaChave: true,
+    site: 'https://platform.deepseek.com/api_keys',
+    modelos: ['deepseek-chat', 'deepseek-reasoner']
+  },
+  {
+    id: 'gemini',
+    nome: 'Google Gemini',
+    protocolo: 'openai',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    precisaChave: true,
+    site: 'https://aistudio.google.com/apikey',
+    modelos: []
+  },
+  {
+    id: 'groq',
+    nome: 'Groq',
+    protocolo: 'openai',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    precisaChave: true,
+    site: 'https://console.groq.com/keys',
+    modelos: []
+  },
+  {
+    id: 'xai',
+    nome: 'xAI (Grok)',
+    protocolo: 'openai',
+    baseUrl: 'https://api.x.ai/v1',
+    precisaChave: true,
+    site: 'https://console.x.ai',
+    modelos: []
+  },
+  {
+    id: 'mistral',
+    nome: 'Mistral',
+    protocolo: 'openai',
+    baseUrl: 'https://api.mistral.ai/v1',
+    precisaChave: true,
+    site: 'https://console.mistral.ai/api-keys',
+    modelos: []
+  },
+  {
+    id: 'moonshot',
+    nome: 'Moonshot (Kimi)',
+    protocolo: 'openai',
+    baseUrl: 'https://api.moonshot.ai/v1',
+    anthropicBaseUrl: 'https://api.moonshot.ai/anthropic',
+    precisaChave: true,
+    site: 'https://platform.moonshot.ai/console/api-keys',
+    modelos: []
+  },
+  {
+    id: 'zai',
+    nome: 'Z.ai (GLM)',
+    protocolo: 'openai',
+    baseUrl: 'https://api.z.ai/api/paas/v4',
+    anthropicBaseUrl: 'https://api.z.ai/api/anthropic',
+    precisaChave: true,
+    site: 'https://z.ai/manage-apikey/apikey-list',
+    modelos: []
+  },
+  {
+    id: 'minimax',
+    nome: 'MiniMax',
+    protocolo: 'openai',
+    baseUrl: 'https://api.minimax.io/v1',
+    anthropicBaseUrl: 'https://api.minimax.io/anthropic',
+    precisaChave: true,
+    site: 'https://www.minimax.io/platform',
+    modelos: []
+  },
+  {
+    id: 'qwen',
+    nome: 'Qwen (DashScope)',
+    protocolo: 'openai',
+    baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+    precisaChave: true,
+    site: 'https://modelstudio.console.alibabacloud.com',
+    modelos: []
+  },
+  {
+    id: 'together',
+    nome: 'Together AI',
+    protocolo: 'openai',
+    baseUrl: 'https://api.together.xyz/v1',
+    precisaChave: true,
+    site: 'https://api.together.ai/settings/api-keys',
+    modelos: []
+  },
+  {
+    id: 'fireworks',
+    nome: 'Fireworks AI',
+    protocolo: 'openai',
+    baseUrl: 'https://api.fireworks.ai/inference/v1',
+    precisaChave: true,
+    site: 'https://fireworks.ai/account/api-keys',
+    modelos: []
+  },
+  {
+    id: 'cerebras',
+    nome: 'Cerebras',
+    protocolo: 'openai',
+    baseUrl: 'https://api.cerebras.ai/v1',
+    precisaChave: true,
+    site: 'https://cloud.cerebras.ai',
+    modelos: []
+  },
+  {
+    id: 'nvidia',
+    nome: 'NVIDIA NIM',
+    protocolo: 'openai',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    precisaChave: true,
+    site: 'https://build.nvidia.com',
+    modelos: []
+  },
+  {
+    id: 'perplexity',
+    nome: 'Perplexity',
+    protocolo: 'openai',
+    baseUrl: 'https://api.perplexity.ai',
+    precisaChave: true,
+    site: 'https://www.perplexity.ai/settings/api',
+    modelos: ['sonar', 'sonar-pro']
+  },
+  // Gateways que o ARGUS Desktop e o ARGUS IDE já oferecem prontos.
+  {
+    id: 'cline',
+    nome: 'Cline',
+    protocolo: 'openai',
+    baseUrl: 'https://api.cline.bot/api/v1',
+    precisaChave: true,
+    site: 'https://app.cline.bot',
+    modelos: []
+  },
+  {
+    id: 'kilo-code',
+    nome: 'Kilo Code',
+    protocolo: 'openai',
+    baseUrl: 'https://api.kilo.ai/api/gateway',
+    precisaChave: true,
+    site: 'https://app.kilo.ai',
+    modelos: []
+  },
+  {
+    id: 'requesty',
+    nome: 'Requesty',
+    protocolo: 'openai',
+    baseUrl: 'https://router.requesty.ai/v1',
+    precisaChave: true,
+    site: 'https://app.requesty.ai',
+    modelos: []
+  },
+  {
+    id: 'opencode-go',
+    nome: 'OpenCode Go',
+    protocolo: 'openai',
+    baseUrl: 'https://opencode.ai/zen/go/v1',
+    precisaChave: true,
+    site: 'https://opencode.ai/docs/go/',
+    modelos: []
+  },
+  {
+    id: 'opencode-zen',
+    nome: 'OpenCode Zen',
+    protocolo: 'openai',
+    baseUrl: 'https://opencode.ai/zen/v1',
+    precisaChave: true,
+    site: 'https://opencode.ai/docs/zen/',
+    modelos: []
+  },
+  {
+    id: 'nano-gpt',
+    nome: 'NanoGPT',
+    protocolo: 'openai',
+    baseUrl: 'https://nano-gpt.com/api/v1',
+    precisaChave: true,
+    site: 'https://nano-gpt.com',
+    modelos: []
+  },
+  {
+    id: 'profundo-ai',
+    nome: 'Profundo AI',
+    protocolo: 'openai',
+    baseUrl: 'https://api.profundoai.com/v1',
+    precisaChave: true,
+    site: 'https://profundoai.com/',
+    modelos: []
+  },
+  {
+    id: 'flatt-ai',
+    nome: 'Flatt AI',
+    protocolo: 'openai',
+    baseUrl: 'https://infer.flatt.com.br/v1',
+    precisaChave: true,
+    site: 'https://flatt.com.br/',
+    modelos: [],
+    simultaneos: 2
+  },
+  {
+    id: 'arli-ai',
+    nome: 'Arli AI',
+    protocolo: 'openai',
+    baseUrl: 'https://api.arliai.com/v1',
+    precisaChave: true,
+    site: 'https://www.arliai.com/',
+    modelos: [],
+    simultaneos: 2
+  },
+  {
+    id: 'codeall-ai',
+    nome: 'CodeALL AI',
+    protocolo: 'openai',
+    baseUrl: 'https://api.tn1.top/v1',
+    precisaChave: true,
+    site: 'https://codeall.tn1.top/',
+    modelos: []
+  },
+  {
+    id: 'vllm',
+    nome: 'vLLM (local)',
+    protocolo: 'openai',
+    baseUrl: 'http://127.0.0.1:8000/v1',
+    precisaChave: false,
+    site: 'https://docs.vllm.ai',
+    modelos: [],
+    local: true,
+    simultaneos: 2
+  },
+  {
+    id: 'ollama',
+    nome: 'Ollama (local)',
+    protocolo: 'openai',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    precisaChave: false,
+    site: 'https://ollama.com/download',
+    modelos: [],
+    local: true,
+    simultaneos: 1
+  },
+  {
+    id: 'lmstudio',
+    nome: 'LM Studio (local)',
+    protocolo: 'openai',
+    baseUrl: 'http://127.0.0.1:1234/v1',
+    precisaChave: false,
+    site: 'https://lmstudio.ai',
+    modelos: [],
+    local: true,
+    simultaneos: 1
+  },
+  {
+    id: 'custom-openai',
+    nome: 'Personalizado (compatível com OpenAI)',
+    protocolo: 'openai',
+    baseUrl: '',
+    precisaChave: false,
+    modelos: []
+  },
+  {
+    id: 'custom-anthropic',
+    nome: 'Personalizado (compatível com Anthropic)',
+    protocolo: 'anthropic',
+    baseUrl: '',
+    precisaChave: false,
+    modelos: []
+  }
+]
+
+export type Provedor = {
+  id: string
+  presetId: string
+  nome: string
+  protocolo: Protocolo
+  baseUrl: string
+  anthropicBaseUrl?: string
+  modelos: string[]
+  modeloPadrao?: string
+  ativo: boolean
+  criadoEm: number
+  /** Resultado do último teste. */
+  teste?: { ok: boolean; em: number; detalhe?: string; latenciaMs?: number }
+}
+
+/** O que o resto do plugin usa para chamar o provedor (com a chave já lida). */
+export type ProvedorPronto = Provedor & { chave: string }
+
+export type Cofre = { get(chave: string): Promise<string | null>; set(chave: string, valor: string): Promise<void>; delete(chave: string): Promise<void> }
+export type Armazenamento = { get(chave: string): Promise<unknown>; set(chave: string, valor: unknown): Promise<void> }
+
+const CHAVE_LISTA = 'provedores'
+const CHAVE_PADRAO = 'provedores.padrao'
+const segredo = (id: string): string => `provedor:${id}`
+
+export function normalizarBaseUrl(url: string): string {
+  const u = url.trim().replace(/\/+$/, '')
+  if (!u) return ''
+  if (!/^https?:\/\//i.test(u)) throw new Error(t('provedor.urlInvalida'))
+  try {
+    new URL(u)
+  } catch {
+    throw new Error(t('provedor.urlInvalida'))
+  }
+  return u
+}
+
+/** Aceita "provedor/modelo", "provedor:modelo" ou só o modelo do provedor padrão. */
+export function separarReferencia(ref: string): { provedor?: string; modelo?: string } {
+  const r = ref.trim()
+  if (!r) return {}
+  const m = /^([^/:]+)[/:](.+)$/.exec(r)
+  return m ? { provedor: m[1], modelo: m[2] } : { modelo: r }
+}
+
+export class RegistroProvedores {
+  private lista: Provedor[] = []
+  private padrao = ''
+  /** Chaves em memória: o hook de lançamento tem 2 s e não pode esperar o cofre. */
+  private chaves = new Map<string, string>()
+  private carregado = false
+
+  constructor(private readonly armazenamento: Armazenamento, private readonly cofre: Cofre) {}
+
+  async carregar(): Promise<void> {
+    const bruto = await this.armazenamento.get(CHAVE_LISTA)
+    this.lista = Array.isArray(bruto) ? (bruto.filter(ehObjeto) as Provedor[]).map((p) => ({ ...p, modelos: Array.isArray(p.modelos) ? p.modelos : [] })) : []
+    this.padrao = comoTexto(await this.armazenamento.get(CHAVE_PADRAO))
+    for (const p of this.lista) {
+      const chave = await this.cofre.get(segredo(p.id)).catch(() => null)
+      if (chave) this.chaves.set(p.id, chave)
+    }
+    this.carregado = true
+  }
+
+  private async salvar(): Promise<void> {
+    await this.armazenamento.set(CHAVE_LISTA, this.lista)
+    await this.armazenamento.set(CHAVE_PADRAO, this.padrao)
+  }
+
+  listar(): (Provedor & { temChave: boolean; padrao: boolean })[] {
+    return this.lista.map((p) => ({ ...p, temChave: this.chaves.has(p.id), padrao: p.id === this.idPadrao() }))
+  }
+
+  idPadrao(): string {
+    if (this.padrao && this.lista.some((p) => p.id === this.padrao && p.ativo)) return this.padrao
+    return this.lista.find((p) => p.ativo)?.id ?? ''
+  }
+
+  obter(id: string): Provedor | undefined {
+    return this.lista.find((p) => p.id === id)
+  }
+
+  /** Acha pelo id ou pelo nome (sem diferenciar maiúsculas). */
+  achar(ref: string): Provedor | undefined {
+    const r = ref.trim().toLowerCase()
+    return (
+      this.lista.find((p) => p.id.toLowerCase() === r) ??
+      this.lista.find((p) => p.nome.toLowerCase() === r) ??
+      this.lista.find((p) => p.presetId.toLowerCase() === r)
+    )
+  }
+
+  pronto(id: string): ProvedorPronto {
+    const p = this.obter(id)
+    if (!p) throw new Error(t('provedor.naoEncontrado', { ref: id }))
+    const preset = PRESETS.find((x) => x.id === p.presetId)
+    const chave = this.chaves.get(id) ?? ''
+    if (!chave && preset?.precisaChave) throw new Error(t('provedor.semChave', { nome: p.nome }))
+    return { ...p, chave }
+  }
+
+  chaveEmMemoria(id: string): string {
+    return this.chaves.get(id) ?? ''
+  }
+
+  /**
+   * Resolve "provedor/modelo" (ou só o modelo) para o provedor e o modelo a usar. Sem nada, usa o
+   * provedor padrão e o modelo padrão dele.
+   */
+  resolver(ref?: string): { provedor: ProvedorPronto; modelo: string } {
+    if (!this.carregado) throw new Error(t('provedor.carregando'))
+    const { provedor: nomeProv, modelo } = separarReferencia(ref ?? '')
+    let p: Provedor | undefined
+    if (nomeProv) p = this.achar(nomeProv)
+    if (!p && modelo) p = this.lista.find((x) => x.ativo && x.modelos.includes(modelo))
+    if (!p && nomeProv && !modelo) p = this.achar(nomeProv)
+    if (!p) p = this.obter(this.idPadrao())
+    if (!p) throw new Error(t('provedor.nenhum'))
+    // "provedor/modelo" com provedor desconhecido: o texto inteiro pode ser um modelo do OpenRouter.
+    const modeloFinal = (nomeProv && !this.achar(nomeProv) ? `${nomeProv}/${modelo}` : modelo) || p.modeloPadrao || p.modelos[0]
+    if (!modeloFinal) throw new Error(t('provedor.semModelo', { nome: p.nome }))
+    return { provedor: this.pronto(p.id), modelo: modeloFinal }
+  }
+
+  async adicionar(dados: {
+    presetId: string
+    nome?: string
+    baseUrl?: string
+    chave?: string
+    modeloPadrao?: string
+    modelos?: string[]
+    protocolo?: Protocolo
+    anthropicBaseUrl?: string
+  }): Promise<Provedor> {
+    const preset = PRESETS.find((p) => p.id === dados.presetId)
+    if (!preset) throw new Error(t('provedor.presetDesconhecido'))
+    const baseUrl = normalizarBaseUrl(dados.baseUrl?.trim() || preset.baseUrl)
+    if (!baseUrl) throw new Error(t('provedor.urlObrigatoria'))
+    const protocolo = preset.id.startsWith('custom-') ? (dados.protocolo ?? preset.protocolo) : preset.protocolo
+    const chave = dados.chave?.trim() ?? ''
+    if (preset.precisaChave && !chave) throw new Error(t('provedor.chaveObrigatoria'))
+    const repetidos = this.lista.filter((p) => p.presetId === preset.id).length
+    const p: Provedor = {
+      id: novoId(preset.id),
+      presetId: preset.id,
+      nome: dados.nome?.trim() || (repetidos ? `${preset.nome} ${repetidos + 1}` : preset.nome),
+      protocolo,
+      baseUrl,
+      anthropicBaseUrl: dados.anthropicBaseUrl ? normalizarBaseUrl(dados.anthropicBaseUrl) : protocolo === 'anthropic' ? baseUrl : preset.anthropicBaseUrl,
+      modelos: [...new Set([...(dados.modelos ?? []), ...preset.modelos])].filter(Boolean),
+      modeloPadrao: dados.modeloPadrao?.trim() || undefined,
+      ativo: true,
+      criadoEm: Date.now()
+    }
+    if (chave) {
+      await this.cofre.set(segredo(p.id), chave)
+      this.chaves.set(p.id, chave)
+    }
+    this.lista.push(p)
+    if (!this.padrao) this.padrao = p.id
+    await this.salvar()
+    return p
+  }
+
+  async atualizar(id: string, mudancas: Partial<Pick<Provedor, 'nome' | 'baseUrl' | 'anthropicBaseUrl' | 'modeloPadrao' | 'ativo' | 'modelos' | 'teste'>> & { chave?: string }): Promise<Provedor> {
+    const p = this.obter(id)
+    if (!p) throw new Error(t('provedor.naoEncontrado', { ref: id }))
+    if (mudancas.nome !== undefined && mudancas.nome.trim()) p.nome = mudancas.nome.trim()
+    if (mudancas.baseUrl !== undefined) {
+      const url = normalizarBaseUrl(mudancas.baseUrl)
+      const antiga = p.baseUrl
+      if (url) p.baseUrl = url
+      // Provedor no formato Anthropic: o endereço Anthropic acompanha a URL base.
+      if (p.protocolo === 'anthropic' && (!p.anthropicBaseUrl || p.anthropicBaseUrl === antiga)) p.anthropicBaseUrl = p.baseUrl
+    }
+    if (mudancas.anthropicBaseUrl !== undefined)
+      p.anthropicBaseUrl = mudancas.anthropicBaseUrl ? normalizarBaseUrl(mudancas.anthropicBaseUrl) : p.protocolo === 'anthropic' ? p.baseUrl : undefined
+    if (mudancas.modeloPadrao !== undefined) p.modeloPadrao = mudancas.modeloPadrao.trim() || undefined
+    if (mudancas.ativo !== undefined) p.ativo = mudancas.ativo
+    if (mudancas.modelos !== undefined) p.modelos = [...new Set(mudancas.modelos.filter(Boolean))].sort()
+    if (mudancas.teste !== undefined) p.teste = mudancas.teste
+    if (mudancas.chave !== undefined) {
+      const chave = mudancas.chave.trim()
+      if (chave) {
+        await this.cofre.set(segredo(id), chave)
+        this.chaves.set(id, chave)
+      } else {
+        await this.cofre.delete(segredo(id))
+        this.chaves.delete(id)
+      }
+    }
+    await this.salvar()
+    return p
+  }
+
+  async remover(id: string): Promise<void> {
+    if (!this.obter(id)) throw new Error(t('provedor.naoEncontrado', { ref: id }))
+    this.lista = this.lista.filter((p) => p.id !== id)
+    this.chaves.delete(id)
+    await this.cofre.delete(segredo(id)).catch(() => undefined)
+    if (this.padrao === id) this.padrao = this.lista[0]?.id ?? ''
+    await this.salvar()
+  }
+
+  async definirPadrao(id: string): Promise<void> {
+    if (!this.obter(id)) throw new Error(t('provedor.naoEncontrado', { ref: id }))
+    this.padrao = id
+    await this.salvar()
+  }
+}

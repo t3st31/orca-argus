@@ -1,0 +1,104 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "argus",
+  "name": "ARGUS",
+  "version": "1.0.0",
+  "description": "Orchestration and subagents for Orca: missions that plan, run agents in parallel, review and merge; 30+ external model providers (also for Claude Code); SSH hosts that stay connected, sign in with a key after one password, and copy files and folders between each other.",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Illustration of ARGUS: a mission split into parallel workstreams, external providers, connected SSH hosts and the MCP tools for agents"
+  },
+  "engines": {
+    "orca": ">=1.4.300"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "argus",
+        "title": "ARGUS",
+        "icon": "bot",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      },
+      {
+        "id": "hosts",
+        "title": "ARGUS Hosts",
+        "icon": "globe",
+        "entry": "src/hosts.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      {
+        "id": "argus.painel",
+        "title": "ARGUS: Show or hide the panels",
+        "action": "sidebar.right.toggle"
+      },
+      {
+        "id": "argus.estado",
+        "title": "ARGUS: Status"
+      },
+      {
+        "id": "argus.atualizarHosts",
+        "title": "ARGUS: Refresh SSH hosts"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "argus",
+        "text": "ARGUS",
+        "icon": "bot",
+        "tooltip": "ARGUS: missions, providers and agent tools",
+        "command": "argus.painel"
+      },
+      {
+        "id": "argus-hosts",
+        "text": "Hosts",
+        "icon": "globe",
+        "tooltip": "ARGUS: SSH hosts kept connected",
+        "command": "argus.painel"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.launch.before",
+        "onError": "pass"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "argus",
+        "url": "http://127.0.0.1:47615/mcp"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "secrets:own" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "workspace:create" },
+    { "kind": "agent:read" },
+    { "kind": "agent:launch" },
+    { "kind": "terminal:read" },
+    { "kind": "terminal:send" },
+    { "kind": "notifications:show" }
+  ]
+}

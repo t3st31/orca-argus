@@ -1,0 +1,20 @@
+{
+  "name": "orca-plugin-argus",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ARGUS for Orca: orchestration, subagents, external providers and SSH hosts. Orca loads the TypeScript sources directly; this file only installs the type definitions used by `npm run typecheck`.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p .",
+    "validate": "orca plugin validate .",
+    "check": "orca plugin check .",
+    "test": "orca plugin test .",
+    "vendor": "node scripts/build-vendor.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ssh2": "^1.15.0",
+    "typescript": "^5.9.0"
+  }
+}

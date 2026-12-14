@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "argus",
   "name": "ARGUS",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Orchestration and subagents for Orca: missions that plan, run agents in parallel, review and merge; 30+ external model providers in Orca's model picker (through Pi) and in Claude Code; automatic account switching when one hits its limit; SSH hosts that stay connected, sign in with a key after one password, and copy files and folders between each other.",
   "license": "MIT",
   "repository": "https://github.com/t3st31/orca-argus",
